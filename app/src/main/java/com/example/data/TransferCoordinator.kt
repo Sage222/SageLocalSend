@@ -94,7 +94,8 @@ class TransferCoordinator(private val context: Context) {
         context = context,
         moshi = moshi,
         client = client,
-        myInfoProvider = { buildMyDeviceInfo() }
+        myInfoProvider = { buildMyDeviceInfo() },
+        isServerRunningProvider = { server.isHealthy() }
     )
 
     val server: LocalSendServer = LocalSendServer(
@@ -146,6 +147,8 @@ class TransferCoordinator(private val context: Context) {
     val discoveredPeers: StateFlow<List<PeerDevice>> = discoveryManager.peers
     val isScanning: StateFlow<Boolean> = discoveryManager.isScanning
     val serverState: StateFlow<ServerState> = server.serverState
+    val boundPort: StateFlow<Int> = server.boundPort
+    val serverError: StateFlow<String?> = server.lastError
 
     init {
         appScope.launch {
@@ -168,9 +171,9 @@ class TransferCoordinator(private val context: Context) {
                 database.favoritePeerDao().observeAll().collectLatest { favs ->
                     val fpSet = favs.map { it.fingerprint }.toSet()
                     discoveryManager.markFavorites(fpSet)
-                    // Also seed saved favorite peers into discovery so they appear even if multicast is blocked
+                    // Seed saved favorites ONLY if not already discovered live (never overwrite fresh IP/port!)
                     favs.forEach { fav ->
-                        discoveryManager.registerDiscoveredPeer(
+                        discoveryManager.registerFavoriteSeed(
                             PeerDevice(
                                 fingerprint = fav.fingerprint,
                                 alias = fav.alias,
@@ -190,13 +193,14 @@ class TransferCoordinator(private val context: Context) {
 
     fun buildMyDeviceInfo(): DeviceInfoDto {
         val current = _settings.value
+        val activePort = if (server.isHealthy()) server.boundPort.value else current.serverPort
         return DeviceInfoDto(
             alias = current.deviceAlias.ifBlank { NetworkUtils.defaultDeviceAlias() },
             version = "2.1",
             deviceModel = Build.MODEL,
             deviceType = "mobile",
             fingerprint = current.fingerprint.ifBlank { NetworkUtils.generateFingerprint() },
-            port = current.serverPort,
+            port = activePort,
             protocol = "http",
             download = false
         )
@@ -204,16 +208,41 @@ class TransferCoordinator(private val context: Context) {
 
     fun startNetworking(port: Int = _settings.value.serverPort) {
         _localIp.value = NetworkUtils.getPrimaryLocalIp()
-        server.start(port)
+        server.start(port) { _ ->
+            appScope.launch {
+                discoveryManager.sendMulticastAnnouncement(port)
+            }
+        }
         discoveryManager.start(port)
+    }
+
+    fun ensureServerRunningAndAnnounce() {
+        _localIp.value = NetworkUtils.getPrimaryLocalIp()
+        val configuredPort = _settings.value.serverPort
+        if (!server.isHealthy()) {
+            server.start(configuredPort) { _ ->
+                appScope.launch {
+                    discoveryManager.sendMulticastAnnouncement(configuredPort)
+                }
+            }
+        } else {
+            appScope.launch {
+                discoveryManager.sendMulticastAnnouncement(configuredPort)
+            }
+        }
     }
 
     fun refreshNetworkAndScan() {
         _localIp.value = NetworkUtils.getPrimaryLocalIp()
-        if (server.serverState.value != ServerState.RUNNING) {
-            server.start(_settings.value.serverPort)
+        val configuredPort = _settings.value.serverPort
+        if (!server.isHealthy()) {
+            server.start(configuredPort) { _ ->
+                appScope.launch {
+                    discoveryManager.sendMulticastAnnouncement(configuredPort)
+                }
+            }
         }
-        discoveryManager.triggerFullScan(_settings.value.serverPort)
+        discoveryManager.triggerFullScan(configuredPort)
     }
 
     suspend fun connectByIp(ip: String, port: Int): Result<PeerDevice> {
@@ -295,8 +324,9 @@ class TransferCoordinator(private val context: Context) {
         if (files.isEmpty() || _activeTransfer.value.isActive) return
         outgoingJob?.cancel()
         outgoingJob = appScope.launch {
+            val latestPeer = discoveryManager.getLatestPeer(peer.fingerprint) ?: peer
             executeUploadSession(
-                peer = peer,
+                peer = latestPeer,
                 filesToUpload = files,
                 skippedCount = 0,
                 direction = TransferDirection.SEND,
@@ -360,8 +390,11 @@ class TransferCoordinator(private val context: Context) {
             }
 
             val folderIds = enabledFolders.map { it.id }
-            when (val checkResult = client.checkSyncConflicts(peer, allFiles)) {
+            val latestPeer = discoveryManager.getLatestPeer(peer.fingerprint) ?: peer
+            when (val checkResult = client.checkSyncConflicts(latestPeer, allFiles)) {
                 is SyncConflictCheckResult.Supported -> {
+                    val resolvedPeer = latestPeer.copy(protocol = checkResult.resolvedProtocol)
+                    discoveryManager.registerDiscoveredPeer(resolvedPeer)
                     if (checkResult.conflicts.isNotEmpty()) {
                         val fileMap = allFiles.associateBy { it.id }
                         val conflicts = checkResult.conflicts.map { dto ->
@@ -375,7 +408,7 @@ class TransferCoordinator(private val context: Context) {
                             )
                         }
                         pendingSyncContext = PendingSyncContext(
-                            peer = peer,
+                            peer = resolvedPeer,
                             folderIds = folderIds,
                             allFiles = allFiles,
                             conflictingFileIds = conflicts.map { it.fileId }.toSet()
@@ -385,13 +418,13 @@ class TransferCoordinator(private val context: Context) {
                                 status = TransferStatus.AWAITING_OVERWRITE_CONFIRMATION,
                                 pendingConflicts = conflicts,
                                 targetPeerSupportsSyncCheck = true,
-                                statusMessage = "${conflicts.size} file(s) already exist on ${peer.alias}"
+                                statusMessage = "${conflicts.size} file(s) already exist on ${resolvedPeer.alias}"
                             )
                         }
                     } else {
                         // Zero conflicts — begin sync immediately!
                         executeUploadSession(
-                            peer = peer,
+                            peer = resolvedPeer,
                             filesToUpload = allFiles,
                             skippedCount = 0,
                             direction = TransferDirection.SYNC,
@@ -402,10 +435,11 @@ class TransferCoordinator(private val context: Context) {
                 }
 
                 is SyncConflictCheckResult.NotSupported -> {
+                    val resolvedPeer = latestPeer.copy(protocol = checkResult.resolvedProtocol)
+                    discoveryManager.registerDiscoveredPeer(resolvedPeer)
                     // Target is a standard LocalSend desktop/mobile peer without our pre-check API.
-                    // Proceed directly with LocalSend v2 folder-path transfer (Documents/file.pdf).
                     executeUploadSession(
-                        peer = peer,
+                        peer = resolvedPeer,
                         filesToUpload = allFiles,
                         skippedCount = 0,
                         direction = TransferDirection.SYNC,
@@ -417,8 +451,8 @@ class TransferCoordinator(private val context: Context) {
                 is SyncConflictCheckResult.Error -> {
                     _activeTransfer.value = ActiveTransferState(
                         direction = TransferDirection.SYNC,
-                        peerAlias = peer.alias,
-                        peerIp = peer.ip,
+                        peerAlias = latestPeer.alias,
+                        peerIp = latestPeer.ip,
                         status = TransferStatus.FAILED,
                         errorMessage = checkResult.message
                     )
@@ -560,6 +594,8 @@ class TransferCoordinator(private val context: Context) {
                 return
             }
             is PrepareUploadResult.Accepted -> {
+                val activePeer = peer.copy(protocol = prepResult.resolvedProtocol)
+                currentPeerForCancel = activePeer
                 val sessionId = prepResult.response.sessionId
                 val fileTokens = prepResult.response.files
                 currentSessionIdForCancel = sessionId
@@ -590,7 +626,7 @@ class TransferCoordinator(private val context: Context) {
                         _activeTransfer.update { it.copy(currentFileName = item.relativePath) }
 
                         val uploadResult = client.uploadFile(
-                            peer = peer,
+                            peer = activePeer,
                             sessionId = sessionId,
                             fileId = item.id,
                             token = token,

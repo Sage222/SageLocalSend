@@ -82,40 +82,69 @@ class LocalSendServer(
     private val _boundPort = MutableStateFlow(NetworkUtils.DEFAULT_PORT)
     val boundPort: StateFlow<Int> = _boundPort.asStateFlow()
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     private val sessions = ConcurrentHashMap<String, ActiveReceiveSession>()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var serverScope: CoroutineScope? = null
 
-    fun start(port: Int) {
+    fun isHealthy(): Boolean {
+        val sock = serverSocket
+        return _serverState.value == ServerState.RUNNING && sock != null && !sock.isClosed && sock.isBound
+    }
+
+    fun start(port: Int, onStarted: ((Int) -> Unit)? = null) {
         stop()
+        _lastError.value = null
         _serverState.value = ServerState.STARTING
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serverScope = scope
         acceptJob = scope.launch {
             try {
-                val socket = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(port))
-                }
+                val socket = bindWithFallback(port)
+                val actualPort = socket.localPort
                 serverSocket = socket
-                _boundPort.value = port
+                _boundPort.value = actualPort
                 _serverState.value = ServerState.RUNNING
+                onStarted?.invoke(actualPort)
 
                 while (isActive && !socket.isClosed) {
                     val clientSocket = try {
                         socket.accept()
                     } catch (_: Exception) {
+                        if (isActive && !socket.isClosed) {
+                            continue
+                        }
                         break
                     }
                     launch {
                         handleClient(clientSocket)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                _lastError.value = e.message ?: "Failed to bind server socket"
                 _serverState.value = ServerState.ERROR
             }
         }
+    }
+
+    private fun bindWithFallback(preferredPort: Int): ServerSocket {
+        var lastException: Exception? = null
+        // Try preferred port first, then next 20 ports if another app (e.g., official LocalSend) holds 53317
+        for (candidate in preferredPort..(preferredPort + 20).coerceAtMost(65535)) {
+            val sock = ServerSocket()
+            try {
+                sock.reuseAddress = true
+                sock.bind(InetSocketAddress("0.0.0.0", candidate), 50)
+                return sock
+            } catch (e: Exception) {
+                runCatching { sock.close() }
+                lastException = e
+            }
+        }
+        throw lastException ?: IllegalStateException("No available TCP port near $preferredPort")
     }
 
     fun stop() {

@@ -69,7 +69,9 @@ import com.example.ui.theme.MonoFontFamily
 fun ReceiveScreen(
     settings: AppSettings,
     localIp: String?,
+    boundPort: Int,
     serverState: ServerState,
+    serverError: String?,
     activeTransfer: ActiveTransferState,
     onUpdateAlias: (String) -> Unit,
     onToggleQuickSave: (Boolean) -> Unit,
@@ -145,8 +147,9 @@ fun ReceiveScreen(
             RadarBeaconHero(
                 alias = settings.deviceAlias,
                 localIp = localIp,
-                port = settings.serverPort,
+                port = boundPort,
                 serverState = serverState,
+                serverError = serverError,
                 onEditAlias = { showAliasDialog = true }
             )
 
@@ -274,6 +277,7 @@ private fun RadarBeaconHero(
     localIp: String?,
     port: Int,
     serverState: ServerState,
+    serverError: String?,
     onEditAlias: () -> Unit
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -422,6 +426,16 @@ private fun RadarBeaconHero(
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                if (serverState == ServerState.ERROR && !serverError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = serverError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

@@ -228,4 +228,44 @@ class LocalSendProtocolTest {
         assertTrue("Expected file at exact path ${exactTarget.absolutePath} (written to $writtenPath)", exactTarget.exists())
         assertTrue("Must NOT redirect into Documents/#90s", !wrongDocumentsTarget.exists())
     }
+
+    @Test
+    fun `server automatically falls back to next free port when preferred port is already in use`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val storageHelper = StorageHelper(context)
+
+        // Hold an ephemeral port to simulate another LocalSend instance occupying 53317
+        val blocker = ServerSocket(0)
+        val occupiedPort = blocker.localPort
+        val server = LocalSendServer(
+            moshi = moshi,
+            storageHelper = storageHelper,
+            myInfoProvider = {
+                DeviceInfoDto(
+                    alias = "FallbackPhone",
+                    fingerprint = "fp-fallback",
+                    port = occupiedPort,
+                    protocol = "http"
+                )
+            },
+            quickSaveProvider = { true },
+            receiveFolderUriProvider = { null },
+            syncTargetRootUriProvider = { null },
+            onPeerRegistered = {},
+            onIncomingRequest = {},
+            onReceiveProgressChanged = {},
+            onReceiveCompleted = { _, _, _, _, _, _, _ -> }
+        )
+
+        try {
+            server.start(occupiedPort)
+            delay(300)
+            assertTrue("Server should be healthy on fallback port", server.isHealthy())
+            assertTrue("Bound port (${server.boundPort.value}) should differ from occupied port ($occupiedPort)", server.boundPort.value != occupiedPort)
+        } finally {
+            server.stop()
+            blocker.close()
+        }
+    }
 }

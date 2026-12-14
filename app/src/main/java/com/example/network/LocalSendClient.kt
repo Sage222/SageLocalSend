@@ -1,6 +1,9 @@
 package com.example.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.example.data.model.DeviceInfoDto
 import com.example.data.model.ErrorResponseDto
@@ -28,6 +31,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -36,18 +41,19 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 sealed class SyncConflictCheckResult {
-    data class Supported(val conflicts: List<SyncCheckConflictDto>) : SyncConflictCheckResult()
-    data object NotSupported : SyncConflictCheckResult()
+    data class Supported(val conflicts: List<SyncCheckConflictDto>, val resolvedProtocol: String) : SyncConflictCheckResult()
+    data class NotSupported(val resolvedProtocol: String) : SyncConflictCheckResult()
     data class Error(val message: String) : SyncConflictCheckResult()
 }
 
 sealed class PrepareUploadResult {
-    data class Accepted(val response: PrepareUploadResponseDto) : PrepareUploadResult()
+    data class Accepted(val response: PrepareUploadResponseDto, val resolvedProtocol: String) : PrepareUploadResult()
     data object NoFilesAccepted : PrepareUploadResult()
     data object RejectedByPeer : PrepareUploadResult()
     data class Error(val message: String) : PrepareUploadResult()
@@ -68,18 +74,20 @@ class LocalSendClient(
     private val syncCheckRespAdapter = moshi.adapter(SyncCheckResponseDto::class.java)
     private val errorAdapter = moshi.adapter(ErrorResponseDto::class.java)
 
-    // Standard LAN client: LocalSend desktop/mobile peers commonly use self-signed TLS certs
-    // verified via peer fingerprint on the local Wi-Fi network.
+    private val wifiAwareSocketFactory: SocketFactory = WifiLanSocketFactory(context.applicationContext)
+
+    // Standard LAN client: binds private LAN connections to the active Wi-Fi Network
+    // (avoiding mobile-data / VPN misrouting) and accepts self-signed TLS certs used by LocalSend.
     private val transferClient: OkHttpClient = buildLanClient(
-        connectTimeoutMs = 5_000L,
+        connectTimeoutMs = 6_000L,
         readTimeoutMs = 120_000L,
         writeTimeoutMs = 120_000L
     )
 
     private val probeClient: OkHttpClient = buildLanClient(
-        connectTimeoutMs = 450L,
-        readTimeoutMs = 800L,
-        writeTimeoutMs = 800L
+        connectTimeoutMs = 500L,
+        readTimeoutMs = 900L,
+        writeTimeoutMs = 900L
     )
 
     private fun buildLanClient(
@@ -88,10 +96,11 @@ class LocalSendClient(
         writeTimeoutMs: Long
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .socketFactory(wifiAwareSocketFactory)
             .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
+            .retryOnConnectionFailure(true)
 
         try {
             val trustManager = object : X509TrustManager {
@@ -150,7 +159,6 @@ class LocalSendClient(
         myInfo: DeviceInfoDto,
         fastProbe: Boolean = false
     ): PeerDevice? {
-        // Try HTTP first (our app default), then HTTPS (official LocalSend desktop default)
         return registerPeer(ip, port, "http", myInfo, fastProbe)
             ?: registerPeer(ip, port, "https", myInfo, fastProbe)
     }
@@ -169,31 +177,39 @@ class LocalSendClient(
                 )
             }
         )
-        val url = "${peer.baseUrl}/api/localsend/v2/sync/check-conflicts"
-        val request = Request.Builder()
-            .url(url)
-            .post(syncCheckReqAdapter.toJson(reqDto).toRequestBody(jsonMediaType))
-            .build()
+        val jsonPayload = syncCheckReqAdapter.toJson(reqDto)
+        val protocolsToTry = listOf(peer.protocol, alternateProtocol(peer.protocol)).distinct()
+        var lastErrorMsg: String? = null
 
-        try {
-            transferClient.newCall(request).execute().use { response ->
-                when (response.code) {
-                    200 -> {
-                        val raw = response.body?.string().orEmpty()
-                        val parsed = syncCheckRespAdapter.fromJson(raw)
-                        if (parsed != null) {
-                            SyncConflictCheckResult.Supported(parsed.conflicts)
-                        } else {
-                            SyncConflictCheckResult.Error("Invalid response from peer")
+        for (proto in protocolsToTry) {
+            val url = "$proto://${peer.ip}:${peer.port}/api/localsend/v2/sync/check-conflicts"
+            val request = Request.Builder()
+                .url(url)
+                .post(jsonPayload.toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                transferClient.newCall(request).execute().use { response ->
+                    return@withContext when (response.code) {
+                        200 -> {
+                            val raw = response.body?.string().orEmpty()
+                            val parsed = syncCheckRespAdapter.fromJson(raw)
+                            if (parsed != null) {
+                                SyncConflictCheckResult.Supported(parsed.conflicts, proto)
+                            } else {
+                                SyncConflictCheckResult.Error("Invalid response from ${peer.alias}")
+                            }
                         }
+                        404, 405 -> SyncConflictCheckResult.NotSupported(proto)
+                        else -> SyncConflictCheckResult.Error("Peer returned HTTP ${response.code}")
                     }
-                    404, 405 -> SyncConflictCheckResult.NotSupported
-                    else -> SyncConflictCheckResult.Error("Peer returned HTTP ${response.code}")
                 }
+            } catch (e: Exception) {
+                lastErrorMsg = formatConnectionError(peer, e)
             }
-        } catch (e: Exception) {
-            SyncConflictCheckResult.Error(e.message ?: "Unable to connect to ${peer.alias}")
         }
+
+        SyncConflictCheckResult.Error(lastErrorMsg ?: "Unable to connect to ${peer.alias} (${peer.ip}:${peer.port})")
     }
 
     suspend fun prepareUpload(
@@ -221,37 +237,45 @@ class LocalSendClient(
             )
         }
 
-        val payload = PrepareUploadRequestDto(info = myInfo, files = filesMap)
+        val payloadJson = prepareReqAdapter.toJson(PrepareUploadRequestDto(info = myInfo, files = filesMap))
         val querySuffix = if (isSyncMode) {
             "?syncMode=true&overwrite=$overwriteConfirmed"
         } else {
             ""
         }
-        val url = "${peer.baseUrl}/api/localsend/v2/prepare-upload$querySuffix"
-        val request = Request.Builder()
-            .url(url)
-            .post(prepareReqAdapter.toJson(payload).toRequestBody(jsonMediaType))
-            .build()
 
-        try {
-            transferClient.newCall(request).execute().use { response ->
-                when (response.code) {
-                    200 -> {
-                        val raw = response.body?.string().orEmpty()
-                        val parsed = prepareRespAdapter.fromJson(raw)
-                            ?: return@use PrepareUploadResult.Error("Invalid prepare-upload response")
-                        PrepareUploadResult.Accepted(parsed)
+        val protocolsToTry = listOf(peer.protocol, alternateProtocol(peer.protocol)).distinct()
+        var lastErrorMsg: String? = null
+
+        for (proto in protocolsToTry) {
+            val url = "$proto://${peer.ip}:${peer.port}/api/localsend/v2/prepare-upload$querySuffix"
+            val request = Request.Builder()
+                .url(url)
+                .post(payloadJson.toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                transferClient.newCall(request).execute().use { response ->
+                    return@withContext when (response.code) {
+                        200 -> {
+                            val raw = response.body?.string().orEmpty()
+                            val parsed = prepareRespAdapter.fromJson(raw)
+                                ?: return@withContext PrepareUploadResult.Error("Invalid prepare-upload response")
+                            PrepareUploadResult.Accepted(parsed, proto)
+                        }
+                        204 -> PrepareUploadResult.NoFilesAccepted
+                        403 -> PrepareUploadResult.RejectedByPeer
+                        401 -> PrepareUploadResult.Error("Peer requires a PIN")
+                        409 -> PrepareUploadResult.Error("Peer is busy with another transfer")
+                        else -> PrepareUploadResult.Error("Peer declined or returned HTTP ${response.code}")
                     }
-                    204 -> PrepareUploadResult.NoFilesAccepted
-                    403 -> PrepareUploadResult.RejectedByPeer
-                    401 -> PrepareUploadResult.Error("Peer requires a PIN")
-                    409 -> PrepareUploadResult.Error("Peer is busy with another transfer")
-                    else -> PrepareUploadResult.Error("Peer declined or returned HTTP ${response.code}")
                 }
+            } catch (e: Exception) {
+                lastErrorMsg = formatConnectionError(peer, e)
             }
-        } catch (e: Exception) {
-            PrepareUploadResult.Error(e.message ?: "Connection to ${peer.alias} failed")
         }
+
+        PrepareUploadResult.Error(lastErrorMsg ?: "Connection to ${peer.alias} (${peer.ip}:${peer.port}) failed")
     }
 
     suspend fun uploadFile(
@@ -314,7 +338,7 @@ class LocalSendClient(
                 }
             }
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(IOException(formatConnectionError(peer, e), e))
         }
     }
 
@@ -327,6 +351,86 @@ class LocalSendClient(
             .build()
         runCatching {
             transferClient.newCall(request).execute().close()
+        }
+    }
+
+    private fun alternateProtocol(proto: String): String {
+        return if (proto.equals("https", ignoreCase = true)) "http" else "https"
+    }
+
+    private fun formatConnectionError(peer: PeerDevice, e: Exception): String {
+        val raw = e.message.orEmpty()
+        return if (raw.contains("Failed to connect", ignoreCase = true) ||
+            raw.contains("ECONNREFUSED", ignoreCase = true) ||
+            raw.contains("timeout", ignoreCase = true)
+        ) {
+            "Cannot reach ${peer.alias} (${peer.ip}:${peer.port}). Ensure SageLocalSend is open on the target device and shows 'Server Ready' on port ${peer.port}."
+        } else {
+            raw.ifBlank { "Connection to ${peer.alias} (${peer.ip}:${peer.port}) failed" }
+        }
+    }
+}
+
+/**
+ * Routes private LAN IPv4 addresses (10.x.x.x, 192.168.x.x, 172.16-31.x.x) through the active
+ * Wi-Fi Network's SocketFactory so Android doesn't misroute local transfers over cellular or VPN.
+ */
+private class WifiLanSocketFactory(private val appContext: Context) : SocketFactory() {
+    private val defaultFactory: SocketFactory = getDefault()
+
+    private fun pickFactory(host: String?): SocketFactory {
+        if (host.isNullOrBlank() || host == "127.0.0.1" || host == "localhost") {
+            return defaultFactory
+        }
+        val wifiNet = findActiveWifiNetwork() ?: return defaultFactory
+        return wifiNet.socketFactory
+    }
+
+    private fun findActiveWifiNetwork(): Network? {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return null
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+        }.getOrNull()
+    }
+
+    override fun createSocket(): Socket {
+        return (findActiveWifiNetwork()?.socketFactory ?: defaultFactory).createSocket()
+    }
+
+    override fun createSocket(host: String?, port: Int): Socket {
+        return try {
+            pickFactory(host).createSocket(host, port)
+        } catch (_: Exception) {
+            defaultFactory.createSocket(host, port)
+        }
+    }
+
+    override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket {
+        return try {
+            pickFactory(host).createSocket(host, port, localHost, localPort)
+        } catch (_: Exception) {
+            defaultFactory.createSocket(host, port, localHost, localPort)
+        }
+    }
+
+    override fun createSocket(host: InetAddress?, port: Int): Socket {
+        return try {
+            pickFactory(host?.hostAddress).createSocket(host, port)
+        } catch (_: Exception) {
+            defaultFactory.createSocket(host, port)
+        }
+    }
+
+    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket {
+        return try {
+            pickFactory(address?.hostAddress).createSocket(address, port, localAddress, localPort)
+        } catch (_: Exception) {
+            defaultFactory.createSocket(address, port, localAddress, localPort)
         }
     }
 }

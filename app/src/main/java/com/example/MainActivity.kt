@@ -123,6 +123,8 @@ fun LocalSendSyncApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val localIp by viewModel.localIp.collectAsStateWithLifecycle()
     val serverState by viewModel.serverState.collectAsStateWithLifecycle()
+    val boundPort by viewModel.boundPort.collectAsStateWithLifecycle()
+    val serverError by viewModel.serverError.collectAsStateWithLifecycle()
     val peers by viewModel.discoveredPeers.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val activeTransfer by viewModel.activeTransfer.collectAsStateWithLifecycle()
@@ -316,7 +318,9 @@ fun LocalSendSyncApp(
                             ReceiveScreen(
                                 settings = settings,
                                 localIp = localIp,
+                                boundPort = boundPort,
                                 serverState = serverState,
+                                serverError = serverError,
                                 activeTransfer = activeTransfer,
                                 onUpdateAlias = viewModel::updateDeviceAlias,
                                 onToggleQuickSave = viewModel::setQuickSave,

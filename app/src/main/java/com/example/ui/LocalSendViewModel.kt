@@ -40,6 +40,8 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     val settings: StateFlow<AppSettings> = coordinator.settings
     val localIp: StateFlow<String?> = coordinator.localIp
     val serverState: StateFlow<ServerState> = coordinator.serverState
+    val boundPort: StateFlow<Int> = coordinator.boundPort
+    val serverError: StateFlow<String?> = coordinator.serverError
     val discoveredPeers: StateFlow<List<PeerDevice>> = coordinator.discoveredPeers
     val isScanning: StateFlow<Boolean> = coordinator.isScanning
     val activeTransfer: StateFlow<ActiveTransferState> = coordinator.activeTransfer
@@ -73,6 +75,7 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshStoragePermissions() {
         _hasAllFilesAccess.value = coordinator.storageHelper.hasAllFilesAccess()
         coordinator.shizukuManager.refreshStatus()
+        coordinator.ensureServerRunningAndAnnounce()
     }
 
     fun requestShizukuPermission() {

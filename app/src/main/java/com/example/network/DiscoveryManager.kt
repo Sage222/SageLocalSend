@@ -31,7 +31,8 @@ class DiscoveryManager(
     private val context: Context,
     private val moshi: Moshi,
     private val client: LocalSendClient,
-    private val myInfoProvider: () -> DeviceInfoDto
+    private val myInfoProvider: () -> DeviceInfoDto,
+    private val isServerRunningProvider: () -> Boolean = { true }
 ) {
     private val deviceInfoAdapter = moshi.adapter(DeviceInfoDto::class.java)
 
@@ -100,6 +101,24 @@ class DiscoveryManager(
         peerMap[peer.fingerprint] = peer.copy(isFavorite = existing?.isFavorite ?: peer.isFavorite)
         publishPeers()
     }
+
+    /**
+     * Seeds a saved favorite peer ONLY if that fingerprint has not been discovered live yet.
+     * Prevents stale Room IP/port/protocol values from overwriting fresh live discovery data.
+     */
+    fun registerFavoriteSeed(peer: PeerDevice) {
+        if (peer.fingerprint == myInfoProvider().fingerprint) return
+        val existing = peerMap[peer.fingerprint]
+        if (existing == null) {
+            peerMap[peer.fingerprint] = peer.copy(isFavorite = true)
+            publishPeers()
+        } else if (!existing.isFavorite) {
+            peerMap[peer.fingerprint] = existing.copy(isFavorite = true)
+            publishPeers()
+        }
+    }
+
+    fun getLatestPeer(fingerprint: String): PeerDevice? = peerMap[fingerprint]
 
     fun markFavorites(favoriteFingerprints: Set<String>) {
         var changed = false
@@ -225,17 +244,22 @@ class DiscoveryManager(
     }
 
     suspend fun sendMulticastAnnouncement(port: Int) = withContext(Dispatchers.IO) {
+        if (!isServerRunningProvider()) return@withContext
         runCatching {
             val myInfo = myInfoProvider().copy(announce = true)
             val bytes = deviceInfoAdapter.toJson(myInfo).toByteArray(Charsets.UTF_8)
             val group = InetAddress.getByName(NetworkUtils.MULTICAST_GROUP)
-            val packet = DatagramPacket(bytes, bytes.size, group, port)
+            // Always announce on standard LocalSend multicast port (53317) AND custom port if different
+            val targetPorts = setOf(NetworkUtils.DEFAULT_PORT, port)
             val socket = multicastSocket
-            if (socket != null && !socket.isClosed) {
-                socket.send(packet)
-            } else {
-                MulticastSocket().use { tempSocket ->
-                    tempSocket.send(packet)
+            for (udpPort in targetPorts) {
+                val packet = DatagramPacket(bytes, bytes.size, group, udpPort)
+                if (socket != null && !socket.isClosed) {
+                    socket.send(packet)
+                } else {
+                    MulticastSocket().use { tempSocket ->
+                        tempSocket.send(packet)
+                    }
                 }
             }
         }
