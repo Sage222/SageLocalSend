@@ -189,7 +189,7 @@ class RootFileManager {
                     case "${'$'}base" in .trashed*) continue ;; esac
                     local next_rel
                     if [ -z "${'$'}rel" ]; then next_rel="${'$'}base"; else next_rel="${'$'}rel/${'$'}base"; fi
-                    if [ -d "${'$'}f" ]; then
+                    if [ -d "${'$'}f" ] && [ ! -L "${'$'}f" ]; then
                       walk "${'$'}f" "${'$'}next_rel"
                     elif [ -f "${'$'}f" ]; then
                       local sz=${'$'}(stat -c '%s' "${'$'}f" 2>/dev/null || wc -c < "${'$'}f" 2>/dev/null || echo 0)
@@ -209,7 +209,7 @@ class RootFileManager {
                 fi
             """.trimIndent()
 
-            val lines = runSuCommandLines(script, timeoutSec = 45)
+            val lines = runSuCommandLines(script, timeoutSec = 120)
             for (line in lines) {
                 val parts = line.split('\t', limit = 5)
                 if (parts.size < 5) continue

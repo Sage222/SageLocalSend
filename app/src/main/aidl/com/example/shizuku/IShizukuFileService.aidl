@@ -14,4 +14,8 @@ interface IShizukuFileService {
     ParcelFileDescriptor openFileRead(String absolutePath) = 4;
 
     ParcelFileDescriptor openFileWrite(String absolutePath, boolean overwrite) = 5;
+
+    ParcelFileDescriptor scanRecursiveStream(String rootAbsolutePath, String relativePrefix) = 6;
+
+    ParcelFileDescriptor listDirectoryStream(String absolutePath) = 7;
 }

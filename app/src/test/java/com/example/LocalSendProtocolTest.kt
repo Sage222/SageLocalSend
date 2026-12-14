@@ -12,11 +12,13 @@ import com.example.network.PrepareUploadResult
 import com.example.network.StorageHelper
 import com.example.network.SyncConflictCheckResult
 import com.example.shizuku.RootFileManager
+import com.example.shizuku.ShizukuFileService
 import com.example.shizuku.ShizukuManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -294,5 +296,39 @@ class LocalSendProtocolTest {
         assertEquals(absPath, RootFileManager.extractAbsolutePath(shizukuUriStr))
         assertEquals("Android/data/com.example.app/saves", storageHelper.getFullRelativeFolderPath(android.net.Uri.parse(rootUriStr)))
         assertEquals("Android/data/com.example.app/saves", storageHelper.getFullRelativeFolderPath(android.net.Uri.parse(shizukuUriStr)))
+    }
+
+    @Test
+    fun `ShizukuFileService recursively scans nested subfolders and sub-subfolders with no direct root files`() {
+        val context = RuntimeEnvironment.getApplication()
+        val tempRoot = File(context.cacheDir, "shizuku_nested_test_${System.currentTimeMillis()}")
+        try {
+            // No files directly inside tempRoot — only nested subfolders -> sub-subfolders -> files
+            val subA1 = File(tempRoot, "subA/level2A")
+            val subB2 = File(tempRoot, "subB/level2B/level3B")
+            subA1.mkdirs()
+            subB2.mkdirs()
+
+            val f1 = File(subA1, "save1.dat").apply { writeText("save-one") }
+            val f2 = File(subA1, "config.json").apply { writeText("{\"v\":1}") }
+            val f3 = File(subB2, "deep_asset.bin").apply { writeBytes(ByteArray(128) { it.toByte() }) }
+
+            val service = ShizukuFileService()
+            val rawJson = service.scanRecursiveJson(tempRoot.absolutePath, "Android/data/com.test.game")
+            val arr = JSONArray(rawJson)
+            assertEquals(3, arr.length())
+
+            val relPaths = (0 until arr.length()).map { arr.getJSONObject(it).getString("relativePath") }.toSet()
+            assertTrue(relPaths.contains("Android/data/com.test.game/subA/level2A/save1.dat"))
+            assertTrue(relPaths.contains("Android/data/com.test.game/subA/level2A/config.json"))
+            assertTrue(relPaths.contains("Android/data/com.test.game/subB/level2B/level3B/deep_asset.bin"))
+
+            val absPaths = (0 until arr.length()).map { arr.getJSONObject(it).getString("path") }.toSet()
+            assertTrue(absPaths.contains(f1.absolutePath))
+            assertTrue(absPaths.contains(f2.absolutePath))
+            assertTrue(absPaths.contains(f3.absolutePath))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

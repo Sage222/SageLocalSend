@@ -15,11 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.io.BufferedReader
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.UUID
 
@@ -43,6 +47,7 @@ class ShizukuManager(private val context: Context) {
     companion object {
         const val SHIZUKU_URI_PREFIX = "shizuku://"
         private const val REQUEST_CODE_SHIZUKU = 53320
+        private const val USER_SERVICE_VERSION = 2
 
         fun storageRootPath(): String {
             return runCatching {
@@ -86,7 +91,7 @@ class ShizukuManager(private val context: Context) {
             .daemon(false)
             .debuggable(BuildConfig.DEBUG)
             .processNameSuffix("shizuku_fs")
-            .version(BuildConfig.VERSION_CODE)
+            .version(BuildConfig.VERSION_CODE + USER_SERVICE_VERSION)
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -138,6 +143,26 @@ class ShizukuManager(private val context: Context) {
     }
 
     fun isReady(): Boolean = _status.value == ShizukuStatus.READY && fileService?.asBinder()?.pingBinder() == true
+
+    /**
+     * Ensures the Shizuku UserService is bound and alive, rebinding automatically if Shizuku
+     * is running and already permitted. Prevents false empty scans right after resume.
+     */
+    suspend fun ensureConnected(timeoutMs: Long = 5_000L): Boolean {
+        if (isReady()) return true
+        refreshStatus()
+        if (isReady()) return true
+        if (_status.value != ShizukuStatus.CONNECTING) return false
+
+        withTimeoutOrNull(timeoutMs) {
+            status.first {
+                it == ShizukuStatus.READY ||
+                    it == ShizukuStatus.NOT_RUNNING ||
+                    it == ShizukuStatus.PERMISSION_REQUIRED
+            }
+        }
+        return isReady()
+    }
 
     fun refreshStatus() {
         val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -195,9 +220,42 @@ class ShizukuManager(private val context: Context) {
     }
 
     suspend fun listDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> = withContext(Dispatchers.IO) {
+        if (!ensureConnected()) {
+            return@withContext Result.failure(IllegalStateException("Shizuku service is not connected"))
+        }
         val svc = fileService ?: return@withContext Result.failure(IllegalStateException("Shizuku service is not connected"))
+        val cleanPath = absolutePath.trimEnd('/').ifBlank { "/" }
+
+        // Prefer pipe-based streaming to avoid Android's 1 MB Binder transaction limit on large directories
+        val streamed = runCatching {
+            val pfd = svc.listDirectoryStream(cleanPath) ?: return@runCatching null
+            val list = ArrayList<ShizukuFileEntry>()
+            BufferedReader(InputStreamReader(ParcelFileDescriptor.AutoCloseInputStream(pfd), Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
+                    val obj = JSONObject(line)
+                    list.add(
+                        ShizukuFileEntry(
+                            name = obj.getString("name"),
+                            absolutePath = obj.getString("path"),
+                            isDirectory = obj.getBoolean("isDirectory"),
+                            size = obj.optLong("size", 0L),
+                            lastModified = obj.optLong("lastModified", 0L)
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrNull()
+
+        if (streamed != null) {
+            return@withContext Result.success(streamed)
+        }
+
+        // Fallback to JSON String IPC for compatibility
         runCatching {
-            val raw = svc.listDirectoryJson(absolutePath)
+            val raw = svc.listDirectoryJson(cleanPath)
             val arr = JSONArray(raw)
             val list = ArrayList<ShizukuFileEntry>(arr.length())
             for (i in 0 until arr.length()) {
@@ -220,39 +278,101 @@ class ShizukuManager(private val context: Context) {
         absolutePath: String,
         mimeGuesser: (String) -> String
     ): FolderScanResult = withContext(Dispatchers.IO) {
-        val relPrefix = relativePathFromAbsolute(absolutePath).ifBlank {
-            absolutePath.substringAfterLast('/')
+        val cleanAbsPath = absolutePath.trimEnd('/').ifBlank { "/" }
+        val relPrefix = relativePathFromAbsolute(cleanAbsPath).ifBlank {
+            cleanAbsPath.substringAfterLast('/')
+        }
+        if (!ensureConnected()) {
+            return@withContext FolderScanResult(relPrefix, emptyList(), 0L)
         }
         val svc = fileService ?: return@withContext FolderScanResult(relPrefix, emptyList(), 0L)
-        val files = mutableListOf<SelectedFileItem>()
-        runCatching {
-            val raw = svc.scanRecursiveJson(absolutePath, relPrefix)
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val name = obj.getString("name")
-                val absPath = obj.getString("path")
-                val relPath = obj.getString("relativePath")
-                val size = obj.optLong("size", 0L)
-                val lastMod = obj.optLong("lastModified", 0L)
-                files.add(
-                    SelectedFileItem(
-                        id = UUID.randomUUID().toString(),
-                        uriString = toShizukuUri(absPath),
-                        displayName = name,
-                        relativePath = relPath,
-                        size = size,
-                        mimeType = mimeGuesser(name),
-                        lastModified = lastMod
+
+        // 1. Primary path: stream all nested files over a ParcelFileDescriptor pipe (no 1 MB Binder limit)
+        val streamedFiles = runCatching {
+            val pfd = svc.scanRecursiveStream(cleanAbsPath, relPrefix) ?: return@runCatching null
+            val out = ArrayList<SelectedFileItem>()
+            BufferedReader(InputStreamReader(ParcelFileDescriptor.AutoCloseInputStream(pfd), Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
+                    val obj = JSONObject(line)
+                    val name = obj.getString("name")
+                    val absPath = obj.getString("path")
+                    val relPath = obj.getString("relativePath")
+                    val size = obj.optLong("size", 0L)
+                    val lastMod = obj.optLong("lastModified", 0L)
+                    out.add(
+                        SelectedFileItem(
+                            id = UUID.randomUUID().toString(),
+                            uriString = toShizukuUri(absPath),
+                            displayName = name,
+                            relativePath = relPath,
+                            size = size,
+                            mimeType = mimeGuesser(name),
+                            lastModified = lastMod
+                        )
                     )
-                )
+                }
             }
+            out
+        }.getOrNull()
+
+        if (!streamedFiles.isNullOrEmpty()) {
+            return@withContext FolderScanResult(
+                folderName = relPrefix,
+                files = streamedFiles,
+                totalBytes = streamedFiles.sumOf { it.size }
+            )
         }
+
+        // 2. Resilient fallback: client-driven iterative BFS via listDirectory() across all nested subfolders
+        val bfsFiles = scanRecursiveViaListDirectoryBfs(cleanAbsPath, relPrefix, mimeGuesser)
         FolderScanResult(
             folderName = relPrefix,
-            files = files,
-            totalBytes = files.sumOf { it.size }
+            files = bfsFiles,
+            totalBytes = bfsFiles.sumOf { it.size }
         )
+    }
+
+    private suspend fun scanRecursiveViaListDirectoryBfs(
+        rootAbsolutePath: String,
+        relPrefix: String,
+        mimeGuesser: (String) -> String
+    ): List<SelectedFileItem> {
+        val files = ArrayList<SelectedFileItem>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<Pair<String, String>>()
+        val cleanPrefix = relPrefix.trim('/')
+
+        visited.add(rootAbsolutePath)
+        queue.addLast(rootAbsolutePath to cleanPrefix)
+
+        while (queue.isNotEmpty()) {
+            val (currentDir, currentRel) = queue.removeFirst()
+            val entries = listDirectory(currentDir).getOrNull() ?: continue
+            for (entry in entries) {
+                val nextRel = if (currentRel.isEmpty()) entry.name else "$currentRel/${entry.name}"
+                if (entry.isDirectory) {
+                    val dirKey = entry.absolutePath.trimEnd('/')
+                    if (visited.add(dirKey)) {
+                        queue.addLast(dirKey to nextRel)
+                    }
+                } else {
+                    files.add(
+                        SelectedFileItem(
+                            id = UUID.randomUUID().toString(),
+                            uriString = toShizukuUri(entry.absolutePath),
+                            displayName = entry.name,
+                            relativePath = nextRel,
+                            size = entry.size,
+                            mimeType = mimeGuesser(entry.name),
+                            lastModified = entry.lastModified
+                        )
+                    )
+                }
+            }
+        }
+        return files
     }
 
     fun statFile(absolutePath: String): ExistingFileInfo {

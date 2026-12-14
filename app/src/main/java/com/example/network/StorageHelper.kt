@@ -121,7 +121,7 @@ class StorageHelper(
                 return@withContext rootSvc.scanFolderRecursive(absPath, ::guessMimeType)
             }
             val shizukuSvc = shizukuManager
-            if (shizukuSvc != null && shizukuSvc.isReady()) {
+            if (shizukuSvc != null && shizukuSvc.ensureConnected()) {
                 return@withContext shizukuSvc.scanFolderRecursive(absPath, ::guessMimeType)
             }
             return@withContext FolderScanResult(
@@ -131,41 +131,56 @@ class StorageHelper(
             )
         }
 
-        val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
-            ?: return@withContext FolderScanResult(getFullRelativeFolderPath(treeUri), emptyList(), 0L)
         val fullRootRelPath = getFullRelativeFolderPath(treeUri)
+        val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
         val results = mutableListOf<SelectedFileItem>()
 
-        fun traverse(dir: DocumentFile, currentRelativeDir: String) {
-            val children = try {
-                dir.listFiles()
-            } catch (_: Exception) {
-                emptyArray()
-            }
-            for (child in children) {
-                val rawName = child.name ?: continue
-                if (rawName.startsWith(".trashed")) continue
-                val childRelPath = if (currentRelativeDir.isEmpty()) rawName else "$currentRelativeDir/$rawName"
-                if (child.isDirectory) {
-                    traverse(child, childRelPath)
-                } else if (child.isFile) {
-                    val mime = child.type ?: guessMimeType(rawName)
-                    results.add(
-                        SelectedFileItem(
-                            id = UUID.randomUUID().toString(),
-                            uriString = child.uri.toString(),
-                            displayName = rawName,
-                            relativePath = childRelPath,
-                            size = child.length().coerceAtLeast(0L),
-                            mimeType = mime,
-                            lastModified = child.lastModified()
-                        )
-                    )
+        if (rootDoc != null) {
+            fun traverse(dir: DocumentFile, currentRelativeDir: String) {
+                val children = try {
+                    dir.listFiles()
+                } catch (_: Exception) {
+                    emptyArray()
                 }
+                for (child in children) {
+                    val rawName = child.name ?: continue
+                    if (rawName.startsWith(".trashed")) continue
+                    val childRelPath = if (currentRelativeDir.isEmpty()) rawName else "$currentRelativeDir/$rawName"
+                    if (child.isDirectory) {
+                        traverse(child, childRelPath)
+                    } else if (child.isFile) {
+                        val mime = child.type ?: guessMimeType(rawName)
+                        results.add(
+                            SelectedFileItem(
+                                id = UUID.randomUUID().toString(),
+                                uriString = child.uri.toString(),
+                                displayName = rawName,
+                                relativePath = childRelPath,
+                                size = child.length().coerceAtLeast(0L),
+                                mimeType = mime,
+                                lastModified = child.lastModified()
+                            )
+                        )
+                    }
+                }
+            }
+            traverse(rootDoc, fullRootRelPath)
+        }
+
+        // If a SAF URI points inside restricted Android/data or Android/obb and SAF returned nothing,
+        // automatically fall back to Root or Shizuku privileged scanning.
+        if (results.isEmpty() && isRestrictedAndroidDataPath(fullRootRelPath)) {
+            val absPath = "${ShizukuManager.storageRootPath().trimEnd('/')}/$fullRootRelPath"
+            val rootSvc = rootFileManager
+            if (rootSvc != null && rootSvc.isReady()) {
+                return@withContext rootSvc.scanFolderRecursive(absPath, ::guessMimeType)
+            }
+            val shizukuSvc = shizukuManager
+            if (shizukuSvc != null && shizukuSvc.ensureConnected()) {
+                return@withContext shizukuSvc.scanFolderRecursive(absPath, ::guessMimeType)
             }
         }
 
-        traverse(rootDoc, fullRootRelPath)
         FolderScanResult(
             folderName = fullRootRelPath,
             files = results,

@@ -301,7 +301,7 @@ class TransferCoordinator(private val context: Context) {
     suspend fun listPrivilegedDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> {
         return when {
             rootFileManager.isReady() -> rootFileManager.listDirectory(absolutePath)
-            shizukuManager.isReady() -> shizukuManager.listDirectory(absolutePath)
+            shizukuManager.ensureConnected() -> shizukuManager.listDirectory(absolutePath)
             else -> Result.failure(IllegalStateException("Neither Root nor Shizuku is active"))
         }
     }
@@ -309,7 +309,7 @@ class TransferCoordinator(private val context: Context) {
     suspend fun scanPrivilegedFolder(absolutePath: String): FolderScanResult {
         return when {
             rootFileManager.isReady() -> rootFileManager.scanFolderRecursive(absolutePath, storageHelper::guessMimeType)
-            shizukuManager.isReady() -> shizukuManager.scanFolderRecursive(absolutePath, storageHelper::guessMimeType)
+            shizukuManager.ensureConnected() -> shizukuManager.scanFolderRecursive(absolutePath, storageHelper::guessMimeType)
             else -> FolderScanResult(
                 folderName = ShizukuManager.relativePathFromAbsolute(absolutePath),
                 files = emptyList(),
@@ -411,19 +411,30 @@ class TransferCoordinator(private val context: Context) {
             }
 
             val allFiles = mutableListOf<SelectedFileItem>()
+            var disconnectedPrivilegedFolder: String? = null
             for (folder in enabledFolders) {
+                val isPriv = RootFileManager.isPrivilegedUri(folder.treeUri)
+                if (isPriv && !rootFileManager.isReady() && !shizukuManager.ensureConnected()) {
+                    disconnectedPrivilegedFolder = folder.displayName
+                    continue
+                }
                 val scan = storageHelper.scanFolderTree(Uri.parse(folder.treeUri))
                 database.syncFolderDao().updateStats(folder.id, scan.files.size, scan.totalBytes)
                 allFiles.addAll(scan.files)
             }
 
             if (allFiles.isEmpty()) {
+                val msg = if (disconnectedPrivilegedFolder != null) {
+                    "Cannot read '$disconnectedPrivilegedFolder'. Reconnect Shizuku or grant Root access, then try again."
+                } else {
+                    "Selected folders contain no files to back up."
+                }
                 _activeTransfer.value = ActiveTransferState(
                     direction = TransferDirection.SYNC,
                     peerAlias = peer.alias,
                     peerIp = peer.ip,
                     status = TransferStatus.FAILED,
-                    errorMessage = "Selected folders contain no files to back up."
+                    errorMessage = msg
                 )
                 return@launch
             }
