@@ -43,9 +43,7 @@
   - Extracts the full nested storage path from SAF tree URIs (e.g., `primary:Mp3s/#90s` → `Mp3s/#90s`) and privileged Root / Shizuku paths (`Android/data/<package>/...`) without dropping parent directories or redirecting custom folders into `Documents/`.
   - On the receiving device, writes directly to `/storage/emulated/0/<exact full path>` using All Files Access, Root, Shizuku, or a chosen SAF target root.
 - **Multi-Folder Selection:** Add multiple regular folders (`Add Folder`) and/or `Android/data` folders (`Android/data` via Root or Shizuku); selections and stats persist in Room.
-- **Conflict Detection & Overwrite Confirmation:**
-  - Queries the target peer (`POST /api/localsend/v2/sync/check-conflicts`) before uploading.
-  - If any target files already exist at the matching path, prompts with an **Overwrite Confirmation Dialog** listing conflicting paths and local vs. target file sizes (**Overwrite All**, **Skip Existing**, or **Cancel**).
+- **Direct Overwrite Sync:** Automatically overwrites existing files at the identical target path without slow per-file pre-checks, enabling fast syncing of large multi-thousand-file `Android/data` directories.
 - **Background Execution & Progress Notification:**
   - Runs transfers inside a dedicated Android Foreground Service (`SyncTransferService`, `foregroundServiceType="dataSync"`) with `PARTIAL_WAKE_LOCK` and `WifiLock` so transfers continue reliably when the screen turns off, complete with a live progress notification and Cancel action.
 

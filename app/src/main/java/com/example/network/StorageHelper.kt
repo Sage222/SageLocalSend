@@ -43,6 +43,11 @@ class StorageHelper(
         return rootFileManager?.isReady() == true || shizukuManager?.isReady() == true
     }
 
+    suspend fun ensurePrivilegedReady(): Boolean {
+        if (rootFileManager?.isReady() == true) return true
+        return shizukuManager?.ensureConnected() == true
+    }
+
     private fun statPrivileged(absPath: String): ExistingFileInfo? {
         return when {
             rootFileManager?.isReady() == true -> rootFileManager.statFile(absPath)

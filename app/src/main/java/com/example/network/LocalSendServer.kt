@@ -177,7 +177,7 @@ class LocalSendServer(
     }
 
     private suspend fun handleClient(socket: Socket) {
-        socket.soTimeout = 60_000
+        socket.soTimeout = 180_000
         try {
             socket.use { sock ->
                 val remoteIp = sock.inetAddress?.hostAddress.orEmpty()
@@ -274,7 +274,7 @@ class LocalSendServer(
                     }
 
                     method == "POST" && path == "/api/localsend/v2/prepare-upload" -> {
-                        val bodyBytes = readBodyBytes(input, contentLength, isChunked, maxBytes = 8 * 1024 * 1024)
+                        val bodyBytes = readBodyBytes(input, contentLength, isChunked, maxBytes = 32 * 1024 * 1024)
                         val req = runCatching {
                             prepareReqAdapter.fromJson(bodyBytes.toString(Charsets.UTF_8))
                         }.getOrNull()
@@ -298,18 +298,33 @@ class LocalSendServer(
                         )
                         onPeerRegistered(senderPeer)
 
-                        // Detect conflicts on receiver side too
-                        val conflictingPaths = req.files.values.mapNotNull { meta ->
-                            val check = storageHelper.checkFileExists(
-                                relativePath = meta.fileName,
-                                targetRootTreeUriString = targetRootUri,
-                                isSyncMode = isSyncMode
-                            )
-                            if (check.exists) meta.fileName else null
+                        // If any incoming file targets Android/data or Android/obb, make sure Shizuku is connected on receiver
+                        val needsPrivilegedWrite = req.files.values.any { meta ->
+                            val lower = meta.fileName.replace('\\', '/').trimStart('/').lowercase()
+                            lower.startsWith("android/data/") || lower.startsWith("android/obb/")
+                        }
+                        if (needsPrivilegedWrite) {
+                            storageHelper.ensurePrivilegedReady()
+                        }
+
+                        // Sync mode always overwrites existing files directly without slow per-file stat checks
+                        val conflictingPaths = if (isSyncMode || senderOverwriteConfirmed) {
+                            emptyList()
+                        } else if (req.files.size <= 50) {
+                            req.files.values.mapNotNull { meta ->
+                                val check = storageHelper.checkFileExists(
+                                    relativePath = meta.fileName,
+                                    targetRootTreeUriString = targetRootUri,
+                                    isSyncMode = false
+                                )
+                                if (check.exists) meta.fileName else null
+                            }
+                        } else {
+                            emptyList()
                         }
 
                         val sessionId = UUID.randomUUID().toString()
-                        val decision: IncomingDecision = if (quickSaveProvider() && (conflictingPaths.isEmpty() || senderOverwriteConfirmed)) {
+                        val decision: IncomingDecision = if (quickSaveProvider() && (conflictingPaths.isEmpty() || senderOverwriteConfirmed || isSyncMode)) {
                             IncomingDecision(
                                 action = if (senderOverwriteConfirmed || isSyncMode) IncomingAction.ACCEPT_OVERWRITE else IncomingAction.ACCEPT_SKIP_EXISTING,
                                 acceptedFileIds = req.files.keys
@@ -336,7 +351,7 @@ class LocalSendServer(
                             return
                         }
 
-                        val overwriteFlag = decision.action == IncomingAction.ACCEPT_OVERWRITE
+                        val overwriteFlag = isSyncMode || senderOverwriteConfirmed || decision.action == IncomingAction.ACCEPT_OVERWRITE
                         val acceptedFiles = req.files.filter { (id, meta) ->
                             val selected = decision.acceptedFileIds.isEmpty() || id in decision.acceptedFileIds
                             if (!selected) return@filter false

@@ -31,9 +31,12 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.ByteArrayInputStream
+import java.io.EOFException
 import java.io.IOException
 import java.net.InetAddress
+import java.net.ProtocolException
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -44,6 +47,7 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
@@ -81,9 +85,9 @@ class LocalSendClient(
     // Standard LAN client: binds private LAN connections to the active Wi-Fi Network
     // (avoiding mobile-data / VPN misrouting) and accepts self-signed TLS certs used by LocalSend.
     private val transferClient: OkHttpClient = buildLanClient(
-        connectTimeoutMs = 6_000L,
-        readTimeoutMs = 120_000L,
-        writeTimeoutMs = 120_000L
+        connectTimeoutMs = 8_000L,
+        readTimeoutMs = 180_000L,
+        writeTimeoutMs = 180_000L
     )
 
     private val probeClient: OkHttpClient = buildLanClient(
@@ -181,9 +185,9 @@ class LocalSendClient(
         )
         val jsonPayload = syncCheckReqAdapter.toJson(reqDto)
         val protocolsToTry = listOf(peer.protocol, alternateProtocol(peer.protocol)).distinct()
-        var lastErrorMsg: String? = null
+        var firstErrorMsg: String? = null
 
-        for (proto in protocolsToTry) {
+        for ((index, proto) in protocolsToTry.withIndex()) {
             val url = "$proto://${peer.ip}:${peer.port}/api/localsend/v2/sync/check-conflicts"
             val request = Request.Builder()
                 .url(url)
@@ -207,11 +211,18 @@ class LocalSendClient(
                     }
                 }
             } catch (e: Exception) {
-                lastErrorMsg = formatConnectionError(peer, e)
+                val formatted = formatConnectionError(peer, e)
+                if (firstErrorMsg == null) firstErrorMsg = formatted
+                if (index == 0 && shouldTryAlternateProtocol(proto, e)) {
+                    continue
+                }
+                return@withContext SyncConflictCheckResult.Error(
+                    if (index > 0 && e is SSLException) firstErrorMsg else formatted
+                )
             }
         }
 
-        SyncConflictCheckResult.Error(lastErrorMsg ?: "Unable to connect to ${peer.alias} (${peer.ip}:${peer.port})")
+        SyncConflictCheckResult.Error(firstErrorMsg ?: "Unable to connect to ${peer.alias} (${peer.ip}:${peer.port})")
     }
 
     suspend fun prepareUpload(
@@ -247,9 +258,9 @@ class LocalSendClient(
         }
 
         val protocolsToTry = listOf(peer.protocol, alternateProtocol(peer.protocol)).distinct()
-        var lastErrorMsg: String? = null
+        var firstErrorMsg: String? = null
 
-        for (proto in protocolsToTry) {
+        for ((index, proto) in protocolsToTry.withIndex()) {
             val url = "$proto://${peer.ip}:${peer.port}/api/localsend/v2/prepare-upload$querySuffix"
             val request = Request.Builder()
                 .url(url)
@@ -273,11 +284,18 @@ class LocalSendClient(
                     }
                 }
             } catch (e: Exception) {
-                lastErrorMsg = formatConnectionError(peer, e)
+                val formatted = formatConnectionError(peer, e)
+                if (firstErrorMsg == null) firstErrorMsg = formatted
+                if (index == 0 && shouldTryAlternateProtocol(proto, e)) {
+                    continue
+                }
+                return@withContext PrepareUploadResult.Error(
+                    if (index > 0 && e is SSLException) firstErrorMsg else formatted
+                )
             }
         }
 
-        PrepareUploadResult.Error(lastErrorMsg ?: "Connection to ${peer.alias} (${peer.ip}:${peer.port}) failed")
+        PrepareUploadResult.Error(firstErrorMsg ?: "Connection to ${peer.alias} (${peer.ip}:${peer.port}) failed")
     }
 
     suspend fun uploadFile(
@@ -361,11 +379,26 @@ class LocalSendClient(
         return if (proto.equals("https", ignoreCase = true)) "http" else "https"
     }
 
+    /**
+     * Only switches HTTP <-> HTTPS when the exception actually indicates a protocol mismatch
+     * (never on a socket timeout, which would otherwise send TLS bytes to a plain HTTP peer).
+     */
+    private fun shouldTryAlternateProtocol(currentProto: String, e: Exception): Boolean {
+        if (e is SocketTimeoutException) return false
+        return if (currentProto.equals("https", ignoreCase = true)) {
+            e is SSLException || e is ProtocolException || e is EOFException
+        } else {
+            e is ProtocolException || e is EOFException
+        }
+    }
+
     private fun formatConnectionError(peer: PeerDevice, e: Exception): String {
+        if (e is SocketTimeoutException) {
+            return "Timed out waiting for ${peer.alias} (${peer.ip}:${peer.port}) to respond."
+        }
         val raw = e.message.orEmpty()
         return if (raw.contains("Failed to connect", ignoreCase = true) ||
-            raw.contains("ECONNREFUSED", ignoreCase = true) ||
-            raw.contains("timeout", ignoreCase = true)
+            raw.contains("ECONNREFUSED", ignoreCase = true)
         ) {
             "Cannot reach ${peer.alias} (${peer.ip}:${peer.port}). Ensure SageLocalSend is open on the target device and shows 'Server Ready' on port ${peer.port}."
         } else {

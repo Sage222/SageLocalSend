@@ -439,84 +439,17 @@ class TransferCoordinator(private val context: Context) {
                 return@launch
             }
 
-            _activeTransfer.update {
-                it.copy(
-                    status = TransferStatus.CHECKING_CONFLICTS,
-                    totalFiles = allFiles.size,
-                    totalBytes = allFiles.sumOf { f -> f.size },
-                    statusMessage = "Checking ${peer.alias} for existing files…"
-                )
-            }
-
             val folderIds = enabledFolders.map { it.id }
             val latestPeer = discoveryManager.getLatestPeer(peer.fingerprint) ?: peer
-            when (val checkResult = client.checkSyncConflicts(latestPeer, allFiles)) {
-                is SyncConflictCheckResult.Supported -> {
-                    val resolvedPeer = latestPeer.copy(protocol = checkResult.resolvedProtocol)
-                    discoveryManager.registerDiscoveredPeer(resolvedPeer)
-                    if (checkResult.conflicts.isNotEmpty()) {
-                        val fileMap = allFiles.associateBy { it.id }
-                        val conflicts = checkResult.conflicts.map { dto ->
-                            val localFile = fileMap[dto.id]
-                            SyncConflict(
-                                fileId = dto.id,
-                                relativePath = dto.relativePath,
-                                localSize = localFile?.size ?: 0L,
-                                remoteSize = dto.remoteSize,
-                                remoteLastModified = dto.remoteLastModified
-                            )
-                        }
-                        pendingSyncContext = PendingSyncContext(
-                            peer = resolvedPeer,
-                            folderIds = folderIds,
-                            allFiles = allFiles,
-                            conflictingFileIds = conflicts.map { it.fileId }.toSet()
-                        )
-                        _activeTransfer.update {
-                            it.copy(
-                                status = TransferStatus.AWAITING_OVERWRITE_CONFIRMATION,
-                                pendingConflicts = conflicts,
-                                targetPeerSupportsSyncCheck = true,
-                                statusMessage = "${conflicts.size} file(s) already exist on ${resolvedPeer.alias}"
-                            )
-                        }
-                    } else {
-                        // Zero conflicts — begin sync immediately!
-                        executeUploadSession(
-                            peer = resolvedPeer,
-                            filesToUpload = allFiles,
-                            skippedCount = 0,
-                            direction = TransferDirection.SYNC,
-                            overwriteConfirmed = true,
-                            syncedFolderIds = folderIds
-                        )
-                    }
-                }
-
-                is SyncConflictCheckResult.NotSupported -> {
-                    val resolvedPeer = latestPeer.copy(protocol = checkResult.resolvedProtocol)
-                    discoveryManager.registerDiscoveredPeer(resolvedPeer)
-                    // Target is a standard LocalSend desktop/mobile peer without our pre-check API.
-                    executeUploadSession(
-                        peer = resolvedPeer,
-                        filesToUpload = allFiles,
-                        skippedCount = 0,
-                        direction = TransferDirection.SYNC,
-                        overwriteConfirmed = false,
-                        syncedFolderIds = folderIds
-                    )
-                }
-
-                is SyncConflictCheckResult.Error -> {
-                    _activeTransfer.value = ActiveTransferState(
-                        direction = TransferDirection.SYNC,
-                        peerAlias = latestPeer.alias,
-                        peerIp = latestPeer.ip,
-                        status = TransferStatus.FAILED,
-                        errorMessage = checkResult.message
-                    )
-                }
-            }
+            // Skip per-file conflict pre-check and always overwrite existing files on target
+            executeUploadSession(
+                peer = latestPeer,
+                filesToUpload = allFiles,
+                skippedCount = 0,
+                direction = TransferDirection.SYNC,
+                overwriteConfirmed = true,
+                syncedFolderIds = folderIds
+            )
         }
     }
 
