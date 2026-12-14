@@ -17,6 +17,7 @@ import com.example.data.model.SyncCheckConflictDto
 import com.example.data.model.SyncCheckFileItemDto
 import com.example.data.model.SyncCheckRequestDto
 import com.example.data.model.SyncCheckResponseDto
+import com.example.shizuku.RootFileManager
 import com.example.shizuku.ShizukuManager
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +63,8 @@ sealed class PrepareUploadResult {
 class LocalSendClient(
     private val context: Context,
     private val moshi: Moshi,
-    private val shizukuManager: ShizukuManager? = null
+    private val shizukuManager: ShizukuManager? = null,
+    private val rootFileManager: RootFileManager? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetStreamType = "application/octet-stream".toMediaType()
@@ -299,9 +301,10 @@ class LocalSendClient(
             override fun writeTo(sink: BufferedSink) {
                 val inputStream = when {
                     item.textContent != null -> ByteArrayInputStream(item.textContent.toByteArray(Charsets.UTF_8))
-                    ShizukuManager.isShizukuUri(item.uriString) -> {
-                        val absPath = ShizukuManager.extractAbsolutePath(item.uriString!!)
-                        shizukuManager?.openInputStream(absPath)
+                    RootFileManager.isPrivilegedUri(item.uriString) -> {
+                        val absPath = RootFileManager.extractAbsolutePath(item.uriString!!)
+                        rootFileManager?.takeIf { it.isReady() }?.openInputStream(absPath)
+                            ?: shizukuManager?.takeIf { it.isReady() }?.openInputStream(absPath)
                     }
                     item.uriString != null -> context.contentResolver.openInputStream(Uri.parse(item.uriString))
                     else -> null

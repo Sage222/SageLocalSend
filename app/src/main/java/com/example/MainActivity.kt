@@ -136,7 +136,9 @@ fun LocalSendSyncApp(
     val selectedSyncPeerFp by viewModel.selectedSyncPeerFingerprint.collectAsStateWithLifecycle()
     val isRescanningFolders by viewModel.isRescanningFolders.collectAsStateWithLifecycle()
     val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
+    val rootStatus by viewModel.rootStatus.collectAsStateWithLifecycle()
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val privilegedBackend by viewModel.privilegedBackend.collectAsStateWithLifecycle()
 
     var showAddIpDialog by remember { mutableStateOf(false) }
     var addIpSelectForSync by remember { mutableStateOf(false) }
@@ -337,6 +339,7 @@ fun LocalSendSyncApp(
                                 peers = peers,
                                 isScanning = isScanning,
                                 activeTransfer = activeTransfer,
+                                privilegedBackend = privilegedBackend,
                                 onPickFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
                                 onPickMedia = {
                                     pickMediaLauncher.launch(
@@ -376,7 +379,7 @@ fun LocalSendSyncApp(
                                 isRescanningFolders = isRescanningFolders,
                                 activeTransfer = activeTransfer,
                                 hasAllFilesAccess = hasAllFilesAccess,
-                                shizukuStatus = shizukuStatus,
+                                privilegedBackend = privilegedBackend,
                                 onAddFolderClick = { pickSyncFolderLauncher.launch(null) },
                                 onAddShizukuFolderClick = {
                                     viewModel.refreshStoragePermissions()
@@ -409,8 +412,10 @@ fun LocalSendSyncApp(
                                 localIp = localIp,
                                 favorites = favorites,
                                 hasAllFilesAccess = hasAllFilesAccess,
+                                rootStatus = rootStatus,
                                 shizukuStatus = shizukuStatus,
                                 onRequestAllFilesAccess = ::openAllFilesAccessSettings,
+                                onRequestRoot = viewModel::checkOrRequestRoot,
                                 onRequestShizuku = viewModel::requestShizukuPermission,
                                 onUpdateAlias = viewModel::updateDeviceAlias,
                                 onUpdatePort = viewModel::updateServerPort,
@@ -429,22 +434,25 @@ fun LocalSendSyncApp(
         }
     }
 
-    // Shizuku Browser Dialog for Android/data & privileged storage picking
+    // Root / Shizuku Browser Dialog for Android/data & privileged storage picking
     shizukuBrowserMode?.let { mode ->
         ShizukuBrowserDialog(
             mode = mode,
+            rootStatus = rootStatus,
             shizukuStatus = shizukuStatus,
+            activeBackend = privilegedBackend,
+            onRequestRoot = viewModel::checkOrRequestRoot,
             onRequestShizuku = viewModel::requestShizukuPermission,
-            onLoadDirectory = viewModel::listShizukuDirectory,
+            onLoadDirectory = viewModel::listPrivilegedDirectory,
             onSelectFolder = { absPath ->
                 if (mode == ShizukuBrowserMode.PICK_FOLDER_FOR_SYNC) {
-                    viewModel.addShizukuSyncFolder(absPath)
+                    viewModel.addPrivilegedSyncFolder(absPath)
                 } else {
-                    viewModel.addShizukuFolderForSend(absPath)
+                    viewModel.addPrivilegedFolderForSend(absPath)
                 }
             },
             onSelectFiles = { entries ->
-                viewModel.addShizukuFilesForSend(entries)
+                viewModel.addPrivilegedFilesForSend(entries)
             },
             onDismiss = { shizukuBrowserMode = null }
         )

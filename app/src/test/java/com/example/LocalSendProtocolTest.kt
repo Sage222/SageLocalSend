@@ -11,6 +11,8 @@ import com.example.network.NetworkUtils
 import com.example.network.PrepareUploadResult
 import com.example.network.StorageHelper
 import com.example.network.SyncConflictCheckResult
+import com.example.shizuku.RootFileManager
+import com.example.shizuku.ShizukuManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.delay
@@ -267,5 +269,30 @@ class LocalSendProtocolTest {
             server.stop()
             blocker.close()
         }
+    }
+
+    @Test
+    fun `RootFileManager shellQuote safely escapes spaces, hash, dollar, and single quotes`() {
+        assertEquals("'/storage/emulated/0/Mp3s/#90s/rock n'\"'\"' roll \$1.mp3'",
+            RootFileManager.shellQuote("/storage/emulated/0/Mp3s/#90s/rock n' roll \$1.mp3"))
+        assertEquals("'/storage/emulated/0/Android/data/com.example.game/files'",
+            RootFileManager.shellQuote("/storage/emulated/0/Android/data/com.example.game/files"))
+    }
+
+    @Test
+    fun `RootFileManager and StorageHelper handle root and shizuku privileged URIs consistently`() {
+        val context = RuntimeEnvironment.getApplication()
+        val storageHelper = StorageHelper(context)
+        val absPath = "${ShizukuManager.storageRootPath().trimEnd('/')}/Android/data/com.example.app/saves"
+        val rootUriStr = RootFileManager.toRootUri(absPath)
+        val shizukuUriStr = ShizukuManager.toShizukuUri(absPath)
+
+        assertTrue(RootFileManager.isRootUri(rootUriStr))
+        assertTrue(RootFileManager.isPrivilegedUri(rootUriStr))
+        assertTrue(RootFileManager.isPrivilegedUri(shizukuUriStr))
+        assertEquals(absPath, RootFileManager.extractAbsolutePath(rootUriStr))
+        assertEquals(absPath, RootFileManager.extractAbsolutePath(shizukuUriStr))
+        assertEquals("Android/data/com.example.app/saves", storageHelper.getFullRelativeFolderPath(android.net.Uri.parse(rootUriStr)))
+        assertEquals("Android/data/com.example.app/saves", storageHelper.getFullRelativeFolderPath(android.net.Uri.parse(shizukuUriStr)))
     }
 }

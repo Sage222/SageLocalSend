@@ -54,6 +54,7 @@ import com.example.data.model.ActiveTransferState
 import com.example.data.model.PeerDevice
 import com.example.data.model.SelectedFileItem
 import com.example.network.NetworkUtils
+import com.example.shizuku.PrivilegedBackend
 import com.example.ui.components.ActiveTransferBannerCard
 import com.example.ui.components.PeerDeviceCard
 
@@ -63,6 +64,7 @@ fun SendScreen(
     peers: List<PeerDevice>,
     isScanning: Boolean,
     activeTransfer: ActiveTransferState,
+    privilegedBackend: PrivilegedBackend,
     onPickFiles: () -> Unit,
     onPickMedia: () -> Unit,
     onPickFolder: () -> Unit,
@@ -195,7 +197,12 @@ fun SendScreen(
                         ) {
                             Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Browse Android/data (Shizuku)")
+                            val privilegedLabel = when (privilegedBackend) {
+                                PrivilegedBackend.ROOT -> "Browse Android/data (Root)"
+                                PrivilegedBackend.SHIZUKU -> "Browse Android/data (Shizuku)"
+                                PrivilegedBackend.NONE -> "Browse Android/data (Root / Shizuku)"
+                            }
+                            Text(privilegedLabel)
                         }
 
                         if (selectedFiles.isEmpty()) {

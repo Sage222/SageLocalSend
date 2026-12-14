@@ -64,8 +64,9 @@ import com.example.data.local.SyncFolderEntity
 import com.example.data.model.ActiveTransferState
 import com.example.data.model.PeerDevice
 import com.example.network.NetworkUtils
+import com.example.shizuku.PrivilegedBackend
+import com.example.shizuku.RootFileManager
 import com.example.shizuku.ShizukuManager
-import com.example.shizuku.ShizukuStatus
 import com.example.ui.components.ActiveTransferBannerCard
 import com.example.ui.components.PeerDeviceCard
 import com.example.ui.theme.MonoFontFamily
@@ -83,7 +84,7 @@ fun SyncScreen(
     isRescanningFolders: Boolean,
     activeTransfer: ActiveTransferState,
     hasAllFilesAccess: Boolean,
-    shizukuStatus: ShizukuStatus,
+    privilegedBackend: PrivilegedBackend,
     onAddFolderClick: () -> Unit,
     onAddShizukuFolderClick: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
@@ -173,8 +174,8 @@ fun SyncScreen(
                 }
             }
 
-            // Prompt to grant All Files Access on Android 11+ when neither All Files Access nor Shizuku is active
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasAllFilesAccess && shizukuStatus != ShizukuStatus.READY) {
+            // Prompt to grant All Files Access on Android 11+ when neither All Files Access, Root, nor Shizuku is active
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasAllFilesAccess && privilegedBackend == PrivilegedBackend.NONE) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -326,7 +327,7 @@ fun SyncScreen(
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "Tap Add Folder or Android/data (via Shizuku) to select directories. Each folder backs up to the exact same path on the target device.",
+                                text = "Tap Add Folder or Android/data (Root / Shizuku) to select directories. Each folder backs up to the exact same path on the target device.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -510,6 +511,7 @@ private fun SyncFolderRowCard(
     onToggle: (Boolean) -> Unit,
     onRemove: () -> Unit
 ) {
+    val isRoot = RootFileManager.isRootUri(folder.treeUri)
     val isShizuku = ShizukuManager.isShizukuUri(folder.treeUri)
     Card(
         modifier = Modifier
@@ -555,15 +557,15 @@ private fun SyncFolderRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isShizuku) {
+                    if (isRoot || isShizuku) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            color = if (isRoot) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = "SHIZUKU",
+                                text = if (isRoot) "ROOT" else "SHIZUKU",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = if (isRoot) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }

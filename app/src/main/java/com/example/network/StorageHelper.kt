@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.SelectedFileItem
+import com.example.shizuku.RootFileManager
 import com.example.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,8 +35,37 @@ data class ExistingFileInfo(
 
 class StorageHelper(
     private val context: Context,
-    private val shizukuManager: ShizukuManager? = null
+    private val shizukuManager: ShizukuManager? = null,
+    private val rootFileManager: RootFileManager? = null
 ) {
+
+    fun hasPrivilegedAccess(): Boolean {
+        return rootFileManager?.isReady() == true || shizukuManager?.isReady() == true
+    }
+
+    private fun statPrivileged(absPath: String): ExistingFileInfo? {
+        return when {
+            rootFileManager?.isReady() == true -> rootFileManager.statFile(absPath)
+            shizukuManager?.isReady() == true -> shizukuManager.statFile(absPath)
+            else -> null
+        }
+    }
+
+    private fun openPrivilegedOutputStream(absPath: String, overwrite: Boolean): Pair<OutputStream, String>? {
+        return when {
+            rootFileManager?.isReady() == true -> {
+                val os = rootFileManager.openOutputStream(absPath, overwrite)
+                    ?: throw IllegalStateException("Root could not open $absPath for writing")
+                os to absPath
+            }
+            shizukuManager?.isReady() == true -> {
+                val os = shizukuManager.openOutputStream(absPath, overwrite)
+                    ?: throw IllegalStateException("Shizuku could not open $absPath for writing")
+                os to absPath
+            }
+            else -> null
+        }
+    }
 
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -46,14 +76,14 @@ class StorageHelper(
     }
 
     /**
-     * Extracts the full relative folder path from storage root for both SAF tree URIs
-     * (e.g. "primary:Mp3s/#90s" -> "Mp3s/#90s") and Shizuku URIs
-     * (e.g. "shizuku:///storage/emulated/0/Android/data/com.app" -> "Android/data/com.app").
+     * Extracts the full relative folder path from storage root for SAF tree URIs
+     * (e.g. "primary:Mp3s/#90s" -> "Mp3s/#90s") and privileged Root / Shizuku URIs
+     * (e.g. "root:///storage/emulated/0/Android/data/com.app" -> "Android/data/com.app").
      */
     fun getFullRelativeFolderPath(treeUri: Uri): String {
         val rawStr = treeUri.toString()
-        if (ShizukuManager.isShizukuUri(rawStr)) {
-            val absPath = ShizukuManager.extractAbsolutePath(rawStr)
+        if (RootFileManager.isPrivilegedUri(rawStr)) {
+            val absPath = RootFileManager.extractAbsolutePath(rawStr)
             return sanitizeRelativePath(ShizukuManager.relativePathFromAbsolute(absPath))
                 .ifBlank { absPath.substringAfterLast('/').ifBlank { "Folder" } }
         }
@@ -84,11 +114,15 @@ class StorageHelper(
 
     suspend fun scanFolderTree(treeUri: Uri): FolderScanResult = withContext(Dispatchers.IO) {
         val rawStr = treeUri.toString()
-        if (ShizukuManager.isShizukuUri(rawStr)) {
-            val absPath = ShizukuManager.extractAbsolutePath(rawStr)
-            val svc = shizukuManager
-            if (svc != null && svc.isReady()) {
-                return@withContext svc.scanFolderRecursive(absPath, ::guessMimeType)
+        if (RootFileManager.isPrivilegedUri(rawStr)) {
+            val absPath = RootFileManager.extractAbsolutePath(rawStr)
+            val rootSvc = rootFileManager
+            if (rootSvc != null && rootSvc.isReady()) {
+                return@withContext rootSvc.scanFolderRecursive(absPath, ::guessMimeType)
+            }
+            val shizukuSvc = shizukuManager
+            if (shizukuSvc != null && shizukuSvc.isReady()) {
+                return@withContext shizukuSvc.scanFolderRecursive(absPath, ::guessMimeType)
             }
             return@withContext FolderScanResult(
                 folderName = getFullRelativeFolderPath(treeUri),
@@ -188,17 +222,17 @@ class StorageHelper(
 
         val isRestrictedAndroidPath = isRestrictedAndroidDataPath(sanitized)
 
-        // 1. Android/data or Android/obb target path via Shizuku
-        if (isRestrictedAndroidPath && shizukuManager?.isReady() == true) {
+        // 1. Android/data or Android/obb target path via Root (preferred) or Shizuku
+        if (isRestrictedAndroidPath && hasPrivilegedAccess()) {
             val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
-            return shizukuManager.statFile(absTarget)
+            statPrivileged(absTarget)?.let { return it }
         }
 
-        // 2. Explicit custom target root (SAF tree or Shizuku root)
+        // 2. Explicit custom target root (SAF tree, Root, or Shizuku root)
         if (!targetRootTreeUriString.isNullOrBlank()) {
-            if (ShizukuManager.isShizukuUri(targetRootTreeUriString) && shizukuManager?.isReady() == true) {
-                val base = ShizukuManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
-                return shizukuManager.statFile("$base/$sanitized")
+            if (RootFileManager.isPrivilegedUri(targetRootTreeUriString) && hasPrivilegedAccess()) {
+                val base = RootFileManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
+                statPrivileged("$base/$sanitized")?.let { return it }
             }
             val rootUri = Uri.parse(targetRootTreeUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, rootUri)
@@ -232,10 +266,10 @@ class StorageHelper(
             }
         }
 
-        // 4. Exact storage root path via Shizuku when All Files Access isn't granted
-        if (isSyncMode && shizukuManager?.isReady() == true) {
+        // 4. Exact storage root path via Root or Shizuku when All Files Access isn't granted
+        if (isSyncMode && hasPrivilegedAccess()) {
             val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
-            return shizukuManager.statFile(absTarget)
+            statPrivileged(absTarget)?.let { return it }
         }
 
         // 5. Fallback for standard Android public folders (MediaStore API 29+ or local dir on API 24-28)
@@ -271,28 +305,21 @@ class StorageHelper(
 
         val isRestrictedAndroidPath = isRestrictedAndroidDataPath(sanitized)
 
-        // 1. Restricted Android/data or Android/obb target path via Shizuku
+        // 1. Restricted Android/data or Android/obb target path via Root (preferred) or Shizuku
         if (isRestrictedAndroidPath) {
-            val svc = shizukuManager
-            if (svc != null && svc.isReady()) {
-                val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
-                val os = svc.openOutputStream(absTarget, overwrite)
-                    ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
-                return os to absTarget
-            }
+            val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
+            openPrivilegedOutputStream(absTarget, overwrite)?.let { return it }
             if (isSyncMode) {
-                throw IllegalStateException("Connect Shizuku on the receiving device to write into $sanitized")
+                throw IllegalStateException("Grant Root access or connect Shizuku on the receiving device to write into $sanitized")
             }
         }
 
-        // 2. Custom SAF / Shizuku Sync Target Root when explicitly chosen
+        // 2. Custom SAF / Root / Shizuku Sync Target Root when explicitly chosen
         if (!targetRootTreeUriString.isNullOrBlank()) {
-            if (ShizukuManager.isShizukuUri(targetRootTreeUriString) && shizukuManager?.isReady() == true) {
-                val base = ShizukuManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
+            if (RootFileManager.isPrivilegedUri(targetRootTreeUriString) && hasPrivilegedAccess()) {
+                val base = RootFileManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
                 val absTarget = "$base/$sanitized"
-                val os = shizukuManager.openOutputStream(absTarget, overwrite)
-                    ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
-                return os to absTarget
+                openPrivilegedOutputStream(absTarget, overwrite)?.let { return it }
             }
             val rootUri = Uri.parse(targetRootTreeUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, rootUri)
@@ -354,21 +381,19 @@ class StorageHelper(
             return FileOutputStream(targetFile, false) to targetFile.absolutePath
         }
 
-        // 4. Exact storage root path via Shizuku (even if All Files Access is not toggled)
-        if (isSyncMode && shizukuManager?.isReady() == true) {
+        // 4. Exact storage root path via Root or Shizuku (even if All Files Access is not toggled)
+        if (isSyncMode && hasPrivilegedAccess()) {
             val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
-            val os = shizukuManager.openOutputStream(absTarget, overwrite)
-                ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
-            return os to absTarget
+            openPrivilegedOutputStream(absTarget, overwrite)?.let { return it }
         }
 
         // 5. Public MediaStore (standard root directories ONLY; never silently reroute custom folders into Documents!)
         val resolved = resolvePublicRelativePath(segments, isSyncMode)
         if (resolved == null) {
-            // Custom top-level folder (like "Mp3s/#90s") without All Files Access, Shizuku, or SAF Root
+            // Custom top-level folder (like "Mp3s/#90s") without Root, All Files Access, Shizuku, or SAF Root
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 throw IllegalStateException(
-                    "Target device needs 'All Files Access' or Shizuku enabled in SageLocalSend to create exact folder '/${segments.first()}/'."
+                    "Target device needs Root, 'All Files Access', or Shizuku enabled in SageLocalSend to create exact folder '/${segments.first()}/'."
                 )
             } else {
                 val appBase = context.getExternalFilesDir(null) ?: context.filesDir

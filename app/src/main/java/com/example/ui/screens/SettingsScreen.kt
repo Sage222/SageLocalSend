@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AppSettings
 import com.example.data.local.FavoritePeerEntity
+import com.example.shizuku.RootStatus
 import com.example.shizuku.ShizukuStatus
 import com.example.ui.theme.MonoFontFamily
 
@@ -63,8 +65,10 @@ fun SettingsScreen(
     localIp: String?,
     favorites: List<FavoritePeerEntity>,
     hasAllFilesAccess: Boolean,
+    rootStatus: RootStatus,
     shizukuStatus: ShizukuStatus,
     onRequestAllFilesAccess: () -> Unit,
+    onRequestRoot: () -> Unit,
     onRequestShizuku: () -> Unit,
     onUpdateAlias: (String) -> Unit,
     onUpdatePort: (Int) -> Unit,
@@ -324,7 +328,47 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                        // Shizuku Row
+                        // Root Access Row (preferred for Android/data on rooted devices)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Root Access (su)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = when (rootStatus) {
+                                        RootStatus.GRANTED -> "Granted (uid=0) — Android/data & exact root paths ready"
+                                        RootStatus.CHECKING -> "Checking for root (su) access…"
+                                        RootStatus.NOT_ROOTED -> "Not rooted — non-rooted devices can use Shizuku below"
+                                        RootStatus.UNKNOWN -> "Check for root access to browse & sync Android/data"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (rootStatus != RootStatus.GRANTED) {
+                                OutlinedButton(
+                                    onClick = onRequestRoot,
+                                    enabled = rootStatus != RootStatus.CHECKING,
+                                    modifier = Modifier.testTag("settings_root_button")
+                                ) {
+                                    Text(if (rootStatus == RootStatus.CHECKING) "Checking…" else "Check Root")
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // Shizuku Row (fallback for non-rooted devices)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -337,15 +381,16 @@ fun SettingsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Shizuku (Android/data Access)",
+                                    text = "Shizuku (Android/data Fallback)",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = when (shizukuStatus) {
-                                        ShizukuStatus.READY -> "Connected — Android/data browsing & sync ready"
-                                        ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku running — tap Authorize"
-                                        ShizukuStatus.CONNECTING -> "Connecting to Shizuku…"
-                                        ShizukuStatus.NOT_RUNNING -> "Shizuku not running — start Shizuku app first"
+                                    text = when {
+                                        shizukuStatus == ShizukuStatus.READY -> "Connected — Android/data browsing & sync ready"
+                                        rootStatus == RootStatus.GRANTED -> "Optional — Root access is already active"
+                                        shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku running — tap Authorize"
+                                        shizukuStatus == ShizukuStatus.CONNECTING -> "Connecting to Shizuku…"
+                                        else -> "For non-rooted devices — start Shizuku app first"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

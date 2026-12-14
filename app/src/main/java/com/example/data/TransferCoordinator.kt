@@ -21,6 +21,7 @@ import com.example.data.model.SyncConflict
 import com.example.data.model.TransferDirection
 import com.example.data.model.TransferStatus
 import com.example.network.DiscoveryManager
+import com.example.network.FolderScanResult
 import com.example.network.LocalSendClient
 import com.example.network.LocalSendServer
 import com.example.network.NetworkUtils
@@ -28,6 +29,10 @@ import com.example.network.PrepareUploadResult
 import com.example.network.StorageHelper
 import com.example.network.SyncConflictCheckResult
 import com.example.service.SyncTransferService
+import com.example.shizuku.PrivilegedBackend
+import com.example.shizuku.RootFileManager
+import com.example.shizuku.RootStatus
+import com.example.shizuku.ShizukuFileEntry
 import com.example.shizuku.ShizukuManager
 import com.example.shizuku.ShizukuStatus
 import com.squareup.moshi.Moshi
@@ -39,9 +44,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -64,10 +72,19 @@ class TransferCoordinator(private val context: Context) {
 
     val database: AppDatabase = AppDatabase.getInstance(context)
     val settingsRepository = SettingsRepository(context)
+    val rootFileManager = RootFileManager()
     val shizukuManager = ShizukuManager(context)
-    val storageHelper = StorageHelper(context, shizukuManager)
-    val client = LocalSendClient(context, moshi, shizukuManager)
+    val storageHelper = StorageHelper(context, shizukuManager, rootFileManager)
+    val client = LocalSendClient(context, moshi, shizukuManager, rootFileManager)
+    val rootStatus: StateFlow<RootStatus> = rootFileManager.status
     val shizukuStatus: StateFlow<ShizukuStatus> = shizukuManager.status
+    val privilegedBackend: StateFlow<PrivilegedBackend> = combine(rootStatus, shizukuStatus) { root, shizuku ->
+        when {
+            root == RootStatus.GRANTED -> PrivilegedBackend.ROOT
+            shizuku == ShizukuStatus.READY -> PrivilegedBackend.SHIZUKU
+            else -> PrivilegedBackend.NONE
+        }
+    }.stateIn(appScope, SharingStarted.Eagerly, PrivilegedBackend.NONE)
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -152,6 +169,7 @@ class TransferCoordinator(private val context: Context) {
 
     init {
         appScope.launch {
+            launch { rootFileManager.checkRootAccess(forcePrompt = false) }
             val initialized = settingsRepository.ensureInitialized()
             _settings.value = initialized
             _localIp.value = NetworkUtils.getPrimaryLocalIp()
@@ -272,10 +290,40 @@ class TransferCoordinator(private val context: Context) {
         entity.copy(id = newId)
     }
 
-    suspend fun addShizukuSyncFolder(absolutePath: String): SyncFolderEntity = withContext(Dispatchers.IO) {
-        val shizukuUri = Uri.parse(ShizukuManager.toShizukuUri(absolutePath))
-        addSyncFolder(shizukuUri)
+    fun toActivePrivilegedUri(absolutePath: String): String {
+        return if (rootFileManager.isReady()) {
+            RootFileManager.toRootUri(absolutePath)
+        } else {
+            ShizukuManager.toShizukuUri(absolutePath)
+        }
     }
+
+    suspend fun listPrivilegedDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> {
+        return when {
+            rootFileManager.isReady() -> rootFileManager.listDirectory(absolutePath)
+            shizukuManager.isReady() -> shizukuManager.listDirectory(absolutePath)
+            else -> Result.failure(IllegalStateException("Neither Root nor Shizuku is active"))
+        }
+    }
+
+    suspend fun scanPrivilegedFolder(absolutePath: String): FolderScanResult {
+        return when {
+            rootFileManager.isReady() -> rootFileManager.scanFolderRecursive(absolutePath, storageHelper::guessMimeType)
+            shizukuManager.isReady() -> shizukuManager.scanFolderRecursive(absolutePath, storageHelper::guessMimeType)
+            else -> FolderScanResult(
+                folderName = ShizukuManager.relativePathFromAbsolute(absolutePath),
+                files = emptyList(),
+                totalBytes = 0L
+            )
+        }
+    }
+
+    suspend fun addPrivilegedSyncFolder(absolutePath: String): SyncFolderEntity = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(toActivePrivilegedUri(absolutePath))
+        addSyncFolder(uri)
+    }
+
+    suspend fun addShizukuSyncFolder(absolutePath: String): SyncFolderEntity = addPrivilegedSyncFolder(absolutePath)
 
     suspend fun toggleSyncFolder(id: Long, enabled: Boolean) {
         database.syncFolderDao().setEnabled(id, enabled)

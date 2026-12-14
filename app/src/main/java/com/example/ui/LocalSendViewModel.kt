@@ -16,6 +16,8 @@ import com.example.data.model.IncomingTransferRequest
 import com.example.data.model.PeerDevice
 import com.example.data.model.SelectedFileItem
 import com.example.data.model.ServerState
+import com.example.shizuku.PrivilegedBackend
+import com.example.shizuku.RootStatus
 import com.example.shizuku.ShizukuFileEntry
 import com.example.shizuku.ShizukuManager
 import com.example.shizuku.ShizukuStatus
@@ -46,7 +48,9 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     val isScanning: StateFlow<Boolean> = coordinator.isScanning
     val activeTransfer: StateFlow<ActiveTransferState> = coordinator.activeTransfer
     val incomingRequest: StateFlow<IncomingTransferRequest?> = coordinator.incomingRequest
+    val rootStatus: StateFlow<RootStatus> = coordinator.rootStatus
     val shizukuStatus: StateFlow<ShizukuStatus> = coordinator.shizukuStatus
+    val privilegedBackend: StateFlow<PrivilegedBackend> = coordinator.privilegedBackend
 
     private val _hasAllFilesAccess = MutableStateFlow(coordinator.storageHelper.hasAllFilesAccess())
     val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess.asStateFlow()
@@ -75,7 +79,23 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshStoragePermissions() {
         _hasAllFilesAccess.value = coordinator.storageHelper.hasAllFilesAccess()
         coordinator.shizukuManager.refreshStatus()
+        if (coordinator.rootStatus.value == RootStatus.UNKNOWN) {
+            viewModelScope.launch {
+                coordinator.rootFileManager.checkRootAccess(forcePrompt = false)
+            }
+        }
         coordinator.ensureServerRunningAndAnnounce()
+    }
+
+    fun checkOrRequestRoot() {
+        viewModelScope.launch {
+            val granted = coordinator.rootFileManager.checkRootAccess(forcePrompt = true)
+            if (granted) {
+                _snackbarMessages.tryEmit("Root access granted (uid=0) — Android/data ready")
+            } else {
+                _snackbarMessages.tryEmit("Root not available on this device — use Shizuku instead")
+            }
+        }
     }
 
     fun requestShizukuPermission() {
@@ -85,8 +105,8 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    suspend fun listShizukuDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> {
-        return coordinator.shizukuManager.listDirectory(absolutePath)
+    suspend fun listPrivilegedDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> {
+        return coordinator.listPrivilegedDirectory(absolutePath)
     }
 
     fun refreshNetworkAndScan() {
@@ -171,28 +191,27 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addShizukuFolderForSend(absolutePath: String) {
+    fun addPrivilegedFolderForSend(absolutePath: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val scan = coordinator.shizukuManager.scanFolderRecursive(
-                absolutePath = absolutePath,
-                mimeGuesser = coordinator.storageHelper::guessMimeType
-            )
+            val scan = coordinator.scanPrivilegedFolder(absolutePath)
+            val backendName = if (coordinator.rootFileManager.isReady()) "Root" else "Shizuku"
             if (scan.files.isEmpty()) {
-                _snackbarMessages.tryEmit("Selected Shizuku folder '${scan.folderName}' is empty")
+                _snackbarMessages.tryEmit("Selected folder '${scan.folderName}' is empty")
             } else {
                 _selectedSendFiles.update { it + scan.files }
-                _snackbarMessages.tryEmit("Added ${scan.files.size} file(s) from ${scan.folderName}")
+                _snackbarMessages.tryEmit("Added ${scan.files.size} file(s) from ${scan.folderName} via $backendName")
             }
         }
     }
 
-    fun addShizukuFilesForSend(entries: List<ShizukuFileEntry>) {
+    fun addPrivilegedFilesForSend(entries: List<ShizukuFileEntry>) {
         if (entries.isEmpty()) return
+        val backendName = if (coordinator.rootFileManager.isReady()) "Root" else "Shizuku"
         val items = entries.filterNot { it.isDirectory }.map { entry ->
             val relPath = ShizukuManager.relativePathFromAbsolute(entry.absolutePath).ifBlank { entry.name }
             SelectedFileItem(
                 id = UUID.randomUUID().toString(),
-                uriString = ShizukuManager.toShizukuUri(entry.absolutePath),
+                uriString = coordinator.toActivePrivilegedUri(entry.absolutePath),
                 displayName = entry.name,
                 relativePath = relPath,
                 size = entry.size,
@@ -202,7 +221,7 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (items.isNotEmpty()) {
             _selectedSendFiles.update { it + items }
-            _snackbarMessages.tryEmit("Added ${items.size} file(s) via Shizuku")
+            _snackbarMessages.tryEmit("Added ${items.size} file(s) via $backendName")
         }
     }
 
@@ -249,10 +268,11 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addShizukuSyncFolder(absolutePath: String) {
+    fun addPrivilegedSyncFolder(absolutePath: String) {
         viewModelScope.launch {
-            val entity = coordinator.addShizukuSyncFolder(absolutePath)
-            _snackbarMessages.tryEmit("Added '${entity.displayName}' via Shizuku (${entity.cachedFileCount} files)")
+            val backendName = if (coordinator.rootFileManager.isReady()) "Root" else "Shizuku"
+            val entity = coordinator.addPrivilegedSyncFolder(absolutePath)
+            _snackbarMessages.tryEmit("Added '${entity.displayName}' via $backendName (${entity.cachedFileCount} files)")
         }
     }
 

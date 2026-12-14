@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +45,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.network.NetworkUtils
+import com.example.shizuku.PrivilegedBackend
+import com.example.shizuku.RootStatus
 import com.example.shizuku.ShizukuFileEntry
 import com.example.shizuku.ShizukuManager
 import com.example.shizuku.ShizukuStatus
@@ -57,7 +60,10 @@ enum class ShizukuBrowserMode {
 @Composable
 fun ShizukuBrowserDialog(
     mode: ShizukuBrowserMode,
+    rootStatus: RootStatus,
     shizukuStatus: ShizukuStatus,
+    activeBackend: PrivilegedBackend,
+    onRequestRoot: () -> Unit,
     onRequestShizuku: () -> Unit,
     onLoadDirectory: suspend (String) -> Result<List<ShizukuFileEntry>>,
     onSelectFolder: (String) -> Unit,
@@ -74,8 +80,10 @@ fun ShizukuBrowserDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedFilePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    LaunchedEffect(shizukuStatus, currentPath) {
-        if (shizukuStatus == ShizukuStatus.READY) {
+    val isReady = activeBackend != PrivilegedBackend.NONE
+
+    LaunchedEffect(activeBackend, currentPath) {
+        if (activeBackend != PrivilegedBackend.NONE) {
             loading = true
             errorMsg = null
             val res = onLoadDirectory(currentPath)
@@ -99,21 +107,48 @@ fun ShizukuBrowserDialog(
             )
         },
         title = {
-            Text(
-                text = if (mode == ShizukuBrowserMode.PICK_FOLDER_FOR_SYNC) {
-                    "Shizuku Folder Picker"
-                } else {
-                    "Shizuku File & Folder Picker"
-                },
-                style = MaterialTheme.typography.titleLarge
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (mode == ShizukuBrowserMode.PICK_FOLDER_FOR_SYNC) {
+                        "Android/data Folder Picker"
+                    } else {
+                        "Android/data File & Folder Picker"
+                    },
+                    style = MaterialTheme.typography.titleLarge
+                )
+                if (isReady) {
+                    Surface(
+                        color = if (activeBackend == PrivilegedBackend.ROOT) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (activeBackend == PrivilegedBackend.ROOT) "ACTIVE: ROOT (su)" else "ACTIVE: SHIZUKU",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeBackend == PrivilegedBackend.ROOT) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (shizukuStatus != ShizukuStatus.READY) {
+                if (!isReady) {
+                    // Option 1: Root Access (for rooted devices)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         shape = RoundedCornerShape(12.dp),
@@ -121,21 +156,64 @@ fun ShizukuBrowserDialog(
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Text(
+                                text = "Option 1: Root Access (su)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = when (rootStatus) {
+                                    RootStatus.CHECKING -> "Checking for root (su) access…"
+                                    RootStatus.NOT_ROOTED -> "No root access detected on this device. Non-rooted devices can use Shizuku below."
+                                    else -> "On rooted devices (Magisk / KernelSU), grant root access for direct Android/data browsing and sync."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onRequestRoot,
+                                enabled = rootStatus != RootStatus.CHECKING,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("root_dialog_check_button")
+                            ) {
+                                Text(
+                                    if (rootStatus == RootStatus.CHECKING) "Checking Root…"
+                                    else "Check / Request Root"
+                                )
+                            }
+                        }
+                    }
+
+                    // Option 2: Shizuku (for non-rooted devices)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Option 2: Shizuku (No Root Required)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
                             Text(
                                 text = when (shizukuStatus) {
                                     ShizukuStatus.NOT_RUNNING ->
-                                        "Shizuku is not running. Install and start the Shizuku app (via Wireless Debugging or ADB), then tap Connect."
+                                        "Shizuku is not running. Start Shizuku via Wireless Debugging or ADB, then tap Connect."
                                     ShizukuStatus.PERMISSION_REQUIRED ->
-                                        "Shizuku is running! Grant SageLocalSend permission to browse and transfer files inside Android/data."
+                                        "Shizuku is running! Grant SageLocalSend permission to browse Android/data."
                                     ShizukuStatus.CONNECTING ->
                                         "Connecting to Shizuku privileged file service…"
                                     ShizukuStatus.READY -> ""
                                 },
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Button(
+                            OutlinedButton(
                                 onClick = onRequestShizuku,
                                 enabled = shizukuStatus != ShizukuStatus.CONNECTING,
                                 modifier = Modifier
@@ -320,7 +398,7 @@ fun ShizukuBrowserDialog(
             }
         },
         confirmButton = {
-            if (shizukuStatus == ShizukuStatus.READY) {
+            if (isReady) {
                 if (mode == ShizukuBrowserMode.PICK_FILES_OR_FOLDER_FOR_SEND && selectedFilePaths.isNotEmpty()) {
                     Button(
                         onClick = {
