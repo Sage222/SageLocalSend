@@ -1,0 +1,6 @@
+{
+  "name": "LocalSend Sync",
+  "description": "Local network peer-to-peer file sharing and automatic multi-folder backup sync compatible with LocalSend v2.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,102 @@
+<resources>
+    <string name="app_name">LocalSend Sync</string>
+
+    <!-- Navigation -->
+    <string name="nav_receive">Receive</string>
+    <string name="nav_send">Send</string>
+    <string name="nav_sync">Sync</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Receive Screen -->
+    <string name="receive_title">Receive</string>
+    <string name="receive_status_online">Server Ready</string>
+    <string name="receive_status_starting">Starting Server…</string>
+    <string name="receive_status_offline">Server Offline</string>
+    <string name="receive_quick_save">Quick Save</string>
+    <string name="receive_quick_save_desc">Auto-accept incoming files without confirmation</string>
+    <string name="receive_save_folder">Save Location</string>
+    <string name="receive_save_folder_default">Downloads / LocalSend</string>
+    <string name="receive_change_folder">Change</string>
+    <string name="receive_history">History</string>
+    <string name="receive_server_restart">Restart Server</string>
+    <string name="receive_device_info">Device Info</string>
+
+    <!-- Send Screen -->
+    <string name="send_title">Send</string>
+    <string name="send_selection">Selection</string>
+    <string name="send_add_files">Files</string>
+    <string name="send_add_media">Media</string>
+    <string name="send_add_folder">Folder</string>
+    <string name="send_add_text">Text</string>
+    <string name="send_clear_selection">Clear</string>
+    <string name="send_nearby_devices">Nearby Devices</string>
+    <string name="send_scan_network">Scan</string>
+    <string name="send_add_ip">Add IP</string>
+    <string name="send_no_devices">No nearby LocalSend devices found on this Wi-Fi network.</string>
+    <string name="send_no_devices_hint">Open LocalSend on another device on the same Wi-Fi, tap Scan, or add its IP address directly.</string>
+    <string name="send_select_files_hint">Select files, media, folders, or text to send to a nearby device.</string>
+
+    <!-- Sync Screen -->
+    <string name="sync_title">Folder Sync</string>
+    <string name="sync_subtitle">Back up multiple folders into matching folders on a target peer</string>
+    <string name="sync_folders_header">Selected Folders</string>
+    <string name="sync_add_folder">Add Folder</string>
+    <string name="sync_no_folders">No folders selected for backup yet.</string>
+    <string name="sync_no_folders_hint">Tap Add Folder to choose directories like Documents, Pictures, or Downloads. Each folder will be saved under the same folder name on the receiving device.</string>
+    <string name="sync_target_device_header">Target Peer Device</string>
+    <string name="sync_no_peer_selected">Select a peer device on your Wi-Fi network to receive the backup.</string>
+    <string name="sync_start_button">Start Sync Backup</string>
+    <string name="sync_checking_conflicts">Checking target device for existing files…</string>
+    <string name="sync_cancel_button">Cancel Sync</string>
+    <string name="sync_overwrite_title">Files Already Exist on Target</string>
+    <string name="sync_overwrite_message">The following files already exist in the matching folder on %1$s. Do you want to overwrite them?</string>
+    <string name="sync_overwrite_all">Overwrite All</string>
+    <string name="sync_skip_existing">Skip Existing</string>
+    <string name="sync_target_root_label">Incoming Sync Base Folder</string>
+    <string name="sync_target_root_desc">Incoming synced folders are saved inside matching subfolders here</string>
+    <string name="sync_rescan_folders">Refresh Sizes</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_alias">Device Name (Alias)</string>
+    <string name="settings_port">Server Port</string>
+    <string name="settings_save_paths">Storage &amp; Folders</string>
+    <string name="settings_favorites">Saved Peer Devices</string>
+    <string name="settings_no_favorites">No saved peer devices yet.</string>
+    <string name="settings_protocol_note">Compatible with LocalSend Protocol v2 (UDP multicast 224.0.0.167:53317 &amp; HTTP/HTTPS REST).</string>
+    <string name="settings_background_sync_note">Active transfers and folder syncs run in a foreground service with a live notification and wake lock so transfers continue when the screen turns off.</string>
+
+    <!-- Dialogs & Actions -->
+    <string name="action_accept">Accept</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_send">Send</string>
+    <string name="action_close">Close</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_connect">Connect</string>
+    <string name="dialog_add_ip_title">Connect to Peer by IP</string>
+    <string name="dialog_add_ip_hint">IP Address (e.g. 192.168.1.42)</string>
+    <string name="dialog_add_port_hint">Port (default 53317)</string>
+    <string name="dialog_text_title">Send Text Snippet</string>
+    <string name="dialog_text_hint">Enter message or text to share…</string>
+    <string name="dialog_incoming_title">Incoming Transfer</string>
+    <string name="dialog_incoming_sync_title">Incoming Folder Sync</string>
+    <string name="dialog_history_title">Transfer History</string>
+    <string name="dialog_history_empty">No completed transfers yet.</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_transfer_name">File Transfer &amp; Sync Progress</string>
+    <string name="notif_channel_transfer_desc">Ongoing notifications keeping file transfers and folder sync backups active while the screen is off</string>
+    <string name="notif_channel_incoming_name">Incoming Transfer Requests</string>
+    <string name="notif_channel_incoming_desc">Alerts when a nearby peer wants to send or sync files</string>
+    <string name="notif_sync_title">Syncing to %1$s</string>
+    <string name="notif_send_title">Sending to %1$s</string>
+    <string name="notif_receive_title">Receiving from %1$s</string>
+    <string name="notif_complete_title">Transfer Complete</string>
+    <string name="notif_failed_title">Transfer Failed</string>
+    <string name="notif_cancelled_title">Transfer Cancelled</string>
+    <string name="notif_action_cancel">Cancel</string>
+</resources>
