@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">LocalSend Sync</string>
+    <string name="app_name">SageLocalSend</string>
 
     <!-- Navigation -->
     <string name="nav_receive">Receive</string>

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "LocalSend Sync"
+rootProject.name = "SageLocalSend"
 
 include(":app")

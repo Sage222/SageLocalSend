@@ -1,9 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -38,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -63,6 +70,8 @@ import com.example.ui.components.AddIpPeerDialog
 import com.example.ui.components.HistoryBottomSheet
 import com.example.ui.components.IncomingTransferDialog
 import com.example.ui.components.SendTextDialog
+import com.example.ui.components.ShizukuBrowserDialog
+import com.example.ui.components.ShizukuBrowserMode
 import com.example.ui.components.SyncOverwriteConfirmationDialog
 import com.example.ui.screens.ReceiveScreen
 import com.example.ui.screens.SendScreen
@@ -107,6 +116,7 @@ fun LocalSendSyncApp(
     viewModel: LocalSendViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -123,12 +133,25 @@ fun LocalSendSyncApp(
     val selectedSendFiles by viewModel.selectedSendFiles.collectAsStateWithLifecycle()
     val selectedSyncPeerFp by viewModel.selectedSyncPeerFingerprint.collectAsStateWithLifecycle()
     val isRescanningFolders by viewModel.isRescanningFolders.collectAsStateWithLifecycle()
+    val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
 
     var showAddIpDialog by remember { mutableStateOf(false) }
     var addIpSelectForSync by remember { mutableStateOf(false) }
     var showSendTextDialog by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var shizukuBrowserMode by remember { mutableStateOf<ShizukuBrowserMode?>(null) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshStoragePermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { msg ->
@@ -136,7 +159,22 @@ fun LocalSendSyncApp(
         }
     }
 
-    // Runtime notification permission for Android 13+ so foreground progress notification displays
+    fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val specificIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            runCatching {
+                context.startActivity(specificIntent)
+            }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -159,7 +197,6 @@ fun LocalSendSyncApp(
         action()
     }
 
-    // SAF & Zero-Permission Media Pickers
     val pickFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -303,6 +340,10 @@ fun LocalSendSyncApp(
                                     )
                                 },
                                 onPickFolder = { pickSendFolderLauncher.launch(null) },
+                                onPickShizuku = {
+                                    viewModel.refreshStoragePermissions()
+                                    shizukuBrowserMode = ShizukuBrowserMode.PICK_FILES_OR_FOLDER_FOR_SEND
+                                },
                                 onAddTextClick = { showSendTextDialog = true },
                                 onRemoveFile = viewModel::removeSelectedSendFile,
                                 onClearSelection = viewModel::clearSelectedSendFiles,
@@ -330,7 +371,14 @@ fun LocalSendSyncApp(
                                 isScanning = isScanning,
                                 isRescanningFolders = isRescanningFolders,
                                 activeTransfer = activeTransfer,
+                                hasAllFilesAccess = hasAllFilesAccess,
+                                shizukuStatus = shizukuStatus,
                                 onAddFolderClick = { pickSyncFolderLauncher.launch(null) },
+                                onAddShizukuFolderClick = {
+                                    viewModel.refreshStoragePermissions()
+                                    shizukuBrowserMode = ShizukuBrowserMode.PICK_FOLDER_FOR_SYNC
+                                },
+                                onRequestAllFilesAccess = ::openAllFilesAccessSettings,
                                 onToggleFolder = viewModel::toggleSyncFolder,
                                 onRemoveFolder = viewModel::removeSyncFolder,
                                 onRescanFolders = viewModel::rescanSyncFolders,
@@ -356,6 +404,10 @@ fun LocalSendSyncApp(
                                 settings = settings,
                                 localIp = localIp,
                                 favorites = favorites,
+                                hasAllFilesAccess = hasAllFilesAccess,
+                                shizukuStatus = shizukuStatus,
+                                onRequestAllFilesAccess = ::openAllFilesAccessSettings,
+                                onRequestShizuku = viewModel::requestShizukuPermission,
                                 onUpdateAlias = viewModel::updateDeviceAlias,
                                 onUpdatePort = viewModel::updateServerPort,
                                 onToggleQuickSave = viewModel::setQuickSave,
@@ -373,7 +425,27 @@ fun LocalSendSyncApp(
         }
     }
 
-    // Overwrite Confirmation Prompt when Sync detects existing files on target peer
+    // Shizuku Browser Dialog for Android/data & privileged storage picking
+    shizukuBrowserMode?.let { mode ->
+        ShizukuBrowserDialog(
+            mode = mode,
+            shizukuStatus = shizukuStatus,
+            onRequestShizuku = viewModel::requestShizukuPermission,
+            onLoadDirectory = viewModel::listShizukuDirectory,
+            onSelectFolder = { absPath ->
+                if (mode == ShizukuBrowserMode.PICK_FOLDER_FOR_SYNC) {
+                    viewModel.addShizukuSyncFolder(absPath)
+                } else {
+                    viewModel.addShizukuFolderForSend(absPath)
+                }
+            },
+            onSelectFiles = { entries ->
+                viewModel.addShizukuFilesForSend(entries)
+            },
+            onDismiss = { shizukuBrowserMode = null }
+        )
+    }
+
     if (activeTransfer.status == TransferStatus.AWAITING_OVERWRITE_CONFIRMATION &&
         activeTransfer.pendingConflicts.isNotEmpty()
     ) {
@@ -386,7 +458,6 @@ fun LocalSendSyncApp(
         )
     }
 
-    // Incoming Transfer / Folder Sync Approval Dialog on Receiver Device
     incomingRequest?.let { req ->
         IncomingTransferDialog(
             request = req,

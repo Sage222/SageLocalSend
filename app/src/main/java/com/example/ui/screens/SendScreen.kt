@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -65,6 +66,7 @@ fun SendScreen(
     onPickFiles: () -> Unit,
     onPickMedia: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickShizuku: () -> Unit,
     onAddTextClick: () -> Unit,
     onRemoveFile: (String) -> Unit,
     onClearSelection: () -> Unit,
@@ -182,6 +184,18 @@ fun SendScreen(
                                     .weight(1f)
                                     .testTag("send_pick_text_button")
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = onPickShizuku,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("send_pick_shizuku_button")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Browse Android/data (Shizuku)")
                         }
 
                         if (selectedFiles.isEmpty()) {

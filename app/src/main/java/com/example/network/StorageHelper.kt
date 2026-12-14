@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.SelectedFileItem
+import com.example.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,26 +32,74 @@ data class ExistingFileInfo(
     val lastModified: Long = 0L
 )
 
-class StorageHelper(private val context: Context) {
+class StorageHelper(
+    private val context: Context,
+    private val shizukuManager: ShizukuManager? = null
+) {
 
-    fun getFolderDisplayName(treeUri: Uri): String {
-        val doc = DocumentFile.fromTreeUri(context, treeUri)
-        val docName = doc?.name?.trim()
-        if (!docName.isNullOrEmpty()) return docName
+    fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            runCatching { Environment.getExternalStorageDirectory().canWrite() }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Extracts the full relative folder path from storage root for both SAF tree URIs
+     * (e.g. "primary:Mp3s/#90s" -> "Mp3s/#90s") and Shizuku URIs
+     * (e.g. "shizuku:///storage/emulated/0/Android/data/com.app" -> "Android/data/com.app").
+     */
+    fun getFullRelativeFolderPath(treeUri: Uri): String {
+        val rawStr = treeUri.toString()
+        if (ShizukuManager.isShizukuUri(rawStr)) {
+            val absPath = ShizukuManager.extractAbsolutePath(rawStr)
+            return sanitizeRelativePath(ShizukuManager.relativePathFromAbsolute(absPath))
+                .ifBlank { absPath.substringAfterLast('/').ifBlank { "Folder" } }
+        }
 
         val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
         if (!treeDocId.isNullOrBlank()) {
-            val cleaned = treeDocId.substringAfter(':').trimEnd('/')
-            val lastSeg = cleaned.substringAfterLast('/')
-            if (lastSeg.isNotBlank()) return lastSeg
+            val extracted = when {
+                treeDocId.startsWith("raw:", ignoreCase = true) -> {
+                    val abs = treeDocId.substringAfter(':')
+                    ShizukuManager.relativePathFromAbsolute(abs)
+                }
+                treeDocId.contains(':') -> {
+                    treeDocId.substringAfter(':').trim('/')
+                }
+                else -> treeDocId.trim('/')
+            }
+            val cleaned = sanitizeRelativePath(extracted)
+            if (cleaned.isNotBlank()) return cleaned
         }
+
+        val doc = DocumentFile.fromTreeUri(context, treeUri)
+        val docName = doc?.name?.trim()
+        if (!docName.isNullOrEmpty()) return sanitizeSegment(docName)
         return "Folder"
     }
 
+    fun getFolderDisplayName(treeUri: Uri): String = getFullRelativeFolderPath(treeUri)
+
     suspend fun scanFolderTree(treeUri: Uri): FolderScanResult = withContext(Dispatchers.IO) {
+        val rawStr = treeUri.toString()
+        if (ShizukuManager.isShizukuUri(rawStr)) {
+            val absPath = ShizukuManager.extractAbsolutePath(rawStr)
+            val svc = shizukuManager
+            if (svc != null && svc.isReady()) {
+                return@withContext svc.scanFolderRecursive(absPath, ::guessMimeType)
+            }
+            return@withContext FolderScanResult(
+                folderName = getFullRelativeFolderPath(treeUri),
+                files = emptyList(),
+                totalBytes = 0L
+            )
+        }
+
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
-            ?: return@withContext FolderScanResult(getFolderDisplayName(treeUri), emptyList(), 0L)
-        val rootName = sanitizeSegment(rootDoc.name ?: getFolderDisplayName(treeUri))
+            ?: return@withContext FolderScanResult(getFullRelativeFolderPath(treeUri), emptyList(), 0L)
+        val fullRootRelPath = getFullRelativeFolderPath(treeUri)
         val results = mutableListOf<SelectedFileItem>()
 
         fun traverse(dir: DocumentFile, currentRelativeDir: String) {
@@ -62,7 +111,7 @@ class StorageHelper(private val context: Context) {
             for (child in children) {
                 val rawName = child.name ?: continue
                 if (rawName.startsWith(".trashed")) continue
-                val childRelPath = "$currentRelativeDir/$rawName"
+                val childRelPath = if (currentRelativeDir.isEmpty()) rawName else "$currentRelativeDir/$rawName"
                 if (child.isDirectory) {
                     traverse(child, childRelPath)
                 } else if (child.isFile) {
@@ -82,9 +131,9 @@ class StorageHelper(private val context: Context) {
             }
         }
 
-        traverse(rootDoc, rootName)
+        traverse(rootDoc, fullRootRelPath)
         FolderScanResult(
-            folderName = rootName,
+            folderName = fullRootRelPath,
             files = results,
             totalBytes = results.sumOf { it.size }
         )
@@ -93,7 +142,7 @@ class StorageHelper(private val context: Context) {
     suspend fun inspectPickedUri(uri: Uri): SelectedFileItem? = withContext(Dispatchers.IO) {
         var name = "file_${System.currentTimeMillis()}"
         var size = 0L
-        var lastModified = System.currentTimeMillis()
+        val lastModified = System.currentTimeMillis()
 
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -137,8 +186,20 @@ class StorageHelper(private val context: Context) {
         val segments = sanitized.split("/").filter { it.isNotBlank() }
         if (segments.isEmpty()) return ExistingFileInfo(false)
 
-        // 1. If a SAF target root tree URI is configured, inspect inside that tree
+        val isRestrictedAndroidPath = isRestrictedAndroidDataPath(sanitized)
+
+        // 1. Android/data or Android/obb target path via Shizuku
+        if (isRestrictedAndroidPath && shizukuManager?.isReady() == true) {
+            val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
+            return shizukuManager.statFile(absTarget)
+        }
+
+        // 2. Explicit custom target root (SAF tree or Shizuku root)
         if (!targetRootTreeUriString.isNullOrBlank()) {
+            if (ShizukuManager.isShizukuUri(targetRootTreeUriString) && shizukuManager?.isReady() == true) {
+                val base = ShizukuManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
+                return shizukuManager.statFile("$base/$sanitized")
+            }
             val rootUri = Uri.parse(targetRootTreeUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, rootUri)
             if (rootDoc != null && rootDoc.exists()) {
@@ -161,8 +222,25 @@ class StorageHelper(private val context: Context) {
             }
         }
 
-        // 2. Otherwise inspect the mapped public shared storage folder (MediaStore API 29+ or Files on API 24-28)
-        val (baseRelativeDir, fileName) = resolvePublicRelativePath(segments, isSyncMode)
+        // 3. Exact storage root path via All Files Access (e.g. /storage/emulated/0/Mp3s/#90s/song.mp3)
+        if (isSyncMode && hasAllFilesAccess()) {
+            val targetFile = File(Environment.getExternalStorageDirectory(), sanitized)
+            return if (targetFile.exists() && targetFile.isFile) {
+                ExistingFileInfo(true, targetFile.length(), targetFile.lastModified())
+            } else {
+                ExistingFileInfo(false)
+            }
+        }
+
+        // 4. Exact storage root path via Shizuku when All Files Access isn't granted
+        if (isSyncMode && shizukuManager?.isReady() == true) {
+            val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
+            return shizukuManager.statFile(absTarget)
+        }
+
+        // 5. Fallback for standard Android public folders (MediaStore API 29+ or local dir on API 24-28)
+        val resolved = resolvePublicRelativePath(segments, isSyncMode) ?: return ExistingFileInfo(false)
+        val (baseRelativeDir, fileName) = resolved
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return queryMediaStoreFile(baseRelativeDir, fileName)
         } else {
@@ -177,9 +255,8 @@ class StorageHelper(private val context: Context) {
     }
 
     /**
-     * Opens an OutputStream for saving an incoming file at [relativePath].
-     * When [overwrite] is true, replaces any existing file at the exact destination path.
-     * When [overwrite] is false and a conflict exists, appends a unique suffix like ` (1)`.
+     * Opens an OutputStream for saving an incoming file at the exact [relativePath].
+     * Preserves identical source-to-target full paths (e.g., "Mp3s/#90s/song.mp3" -> "/storage/emulated/0/Mp3s/#90s/song.mp3").
      */
     fun openDestinationOutputStream(
         relativePath: String,
@@ -192,8 +269,31 @@ class StorageHelper(private val context: Context) {
         val segments = sanitized.split("/").filter { it.isNotBlank() }
             .ifEmpty { listOf("received_${System.currentTimeMillis()}") }
 
-        // 1. SAF Tree Root (Preferred when user selected a folder)
+        val isRestrictedAndroidPath = isRestrictedAndroidDataPath(sanitized)
+
+        // 1. Restricted Android/data or Android/obb target path via Shizuku
+        if (isRestrictedAndroidPath) {
+            val svc = shizukuManager
+            if (svc != null && svc.isReady()) {
+                val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
+                val os = svc.openOutputStream(absTarget, overwrite)
+                    ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
+                return os to absTarget
+            }
+            if (isSyncMode) {
+                throw IllegalStateException("Connect Shizuku on the receiving device to write into $sanitized")
+            }
+        }
+
+        // 2. Custom SAF / Shizuku Sync Target Root when explicitly chosen
         if (!targetRootTreeUriString.isNullOrBlank()) {
+            if (ShizukuManager.isShizukuUri(targetRootTreeUriString) && shizukuManager?.isReady() == true) {
+                val base = ShizukuManager.extractAbsolutePath(targetRootTreeUriString).trimEnd('/')
+                val absTarget = "$base/$sanitized"
+                val os = shizukuManager.openOutputStream(absTarget, overwrite)
+                    ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
+                return os to absTarget
+            }
             val rootUri = Uri.parse(targetRootTreeUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, rootUri)
             if (rootDoc != null && rootDoc.canWrite()) {
@@ -212,7 +312,6 @@ class StorageHelper(private val context: Context) {
                 val existingFile = currentDir.findFile(rawFileName)
                 val targetDoc: DocumentFile = if (existingFile != null && existingFile.isFile) {
                     if (overwrite) {
-                        // Truncate/overwrite existing file directly, or recreate if write fails
                         val os = runCatching {
                             context.contentResolver.openOutputStream(existingFile.uri, "wt")
                         }.getOrNull()
@@ -239,14 +338,56 @@ class StorageHelper(private val context: Context) {
             }
         }
 
-        // 2. Public Shared Storage via MediaStore (API 29+, zero broad permissions!)
-        val (baseRelativeDir, rawFileName) = resolvePublicRelativePath(segments, isSyncMode)
+        // 3. Exact storage root path via All Files Access (writes directly to /storage/emulated/0/Mp3s/#90s/...)
+        if (isSyncMode && hasAllFilesAccess()) {
+            val storageRoot = Environment.getExternalStorageDirectory()
+            var targetFile = File(storageRoot, sanitized)
+            val parent = targetFile.parentFile
+            if (parent != null && !parent.exists()) {
+                if (!parent.mkdirs() && !parent.exists()) {
+                    throw IllegalStateException("Could not create folder ${parent.absolutePath}")
+                }
+            }
+            if (targetFile.exists() && !overwrite) {
+                targetFile = findUniqueJavaFile(parent ?: storageRoot, targetFile.name)
+            }
+            return FileOutputStream(targetFile, false) to targetFile.absolutePath
+        }
+
+        // 4. Exact storage root path via Shizuku (even if All Files Access is not toggled)
+        if (isSyncMode && shizukuManager?.isReady() == true) {
+            val absTarget = "${ShizukuManager.storageRootPath().trimEnd('/')}/$sanitized"
+            val os = shizukuManager.openOutputStream(absTarget, overwrite)
+                ?: throw IllegalStateException("Shizuku could not open $absTarget for writing")
+            return os to absTarget
+        }
+
+        // 5. Public MediaStore (standard root directories ONLY; never silently reroute custom folders into Documents!)
+        val resolved = resolvePublicRelativePath(segments, isSyncMode)
+        if (resolved == null) {
+            // Custom top-level folder (like "Mp3s/#90s") without All Files Access, Shizuku, or SAF Root
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                throw IllegalStateException(
+                    "Target device needs 'All Files Access' or Shizuku enabled in SageLocalSend to create exact folder '/${segments.first()}/'."
+                )
+            } else {
+                val appBase = context.getExternalFilesDir(null) ?: context.filesDir
+                val folder = File(appBase, segments.dropLast(1).joinToString("/"))
+                if (!folder.exists()) folder.mkdirs()
+                var targetFile = File(folder, segments.last())
+                if (targetFile.exists() && !overwrite) {
+                    targetFile = findUniqueJavaFile(folder, segments.last())
+                }
+                return FileOutputStream(targetFile, false) to targetFile.absolutePath
+            }
+        }
+
+        val (baseRelativeDir, rawFileName) = resolved
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val existingUri = findMediaStoreUri(baseRelativeDir, rawFileName)
             var finalFileName = rawFileName
             if (existingUri != null) {
                 if (overwrite) {
-                    // Delete existing entry owned by app or overwrite directly
                     val overwrittenStream = runCatching {
                         context.contentResolver.openOutputStream(existingUri, "wt")
                     }.getOrNull()
@@ -272,7 +413,6 @@ class StorageHelper(private val context: Context) {
                 ?: throw IllegalStateException("Cannot open MediaStore stream for $insertedUri")
             return outStream to "$baseRelativeDir$finalFileName"
         } else {
-            // Legacy API 24-28 fallback into app-specific external files directory (no WRITE_EXTERNAL_STORAGE required)
             val appBase = context.getExternalFilesDir(null) ?: context.filesDir
             val folder = File(appBase, baseRelativeDir)
             if (!folder.exists()) folder.mkdirs()
@@ -284,29 +424,32 @@ class StorageHelper(private val context: Context) {
         }
     }
 
-    private fun resolvePublicRelativePath(segments: List<String>, isSyncMode: Boolean): Pair<String, String> {
+    private fun isRestrictedAndroidDataPath(sanitizedRelativePath: String): Boolean {
+        val lower = sanitizedRelativePath.lowercase()
+        return lower.startsWith("android/data/") ||
+            lower == "android/data" ||
+            lower.startsWith("android/obb/") ||
+            lower == "android/obb"
+    }
+
+    private fun resolvePublicRelativePath(segments: List<String>, isSyncMode: Boolean): Pair<String, String>? {
         val fileName = segments.last()
         val folderSegments = segments.dropLast(1)
 
         if (isSyncMode && folderSegments.isNotEmpty()) {
             val topFolder = folderSegments.first()
-            val mappedPublicRoot = mapToPublicDirectory(topFolder)
-            if (mappedPublicRoot != null) {
-                val subPath = folderSegments.drop(1).joinToString("/")
-                val fullRelDir = if (subPath.isEmpty()) "$mappedPublicRoot/" else "$mappedPublicRoot/$subPath/"
-                return fullRelDir to fileName
-            }
-            // Custom folder name when no SAF root chosen -> Documents/<FolderName>/...
-            val customRelDir = "${Environment.DIRECTORY_DOCUMENTS}/${folderSegments.joinToString("/")}/"
-            return customRelDir to fileName
+            val mappedPublicRoot = mapToPublicDirectory(topFolder) ?: return null
+            val subPath = folderSegments.drop(1).joinToString("/")
+            val fullRelDir = if (subPath.isEmpty()) "$mappedPublicRoot/" else "$mappedPublicRoot/$subPath/"
+            return fullRelDir to fileName
         }
 
         // Standard Receive mode -> Downloads/LocalSend/<subfolders>/
         val subPath = folderSegments.joinToString("/")
         val relDir = if (subPath.isEmpty()) {
-            "${Environment.DIRECTORY_DOWNLOADS}/LocalSend/"
+            "${Environment.DIRECTORY_DOWNLOADS}/SageLocalSend/"
         } else {
-            "${Environment.DIRECTORY_DOWNLOADS}/LocalSend/$subPath/"
+            "${Environment.DIRECTORY_DOWNLOADS}/SageLocalSend/$subPath/"
         }
         return relDir to fileName
     }

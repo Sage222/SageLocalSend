@@ -140,8 +140,13 @@ class LocalSendProtocolTest {
             assertEquals(payloadText.toByteArray().size.toLong(), bytesSent)
             assertEquals(1, lastCompletedCount)
 
-            // Verify file was written to Documents/notes.txt inside app external dir (SDK 28 fallback)
-            val writtenFile = File(context.getExternalFilesDir(null), "Documents/notes.txt")
+            // Verify file was written to exact Documents/notes.txt path
+            val baseDir = if (storageHelper.hasAllFilesAccess()) {
+                android.os.Environment.getExternalStorageDirectory()
+            } else {
+                context.getExternalFilesDir(null)
+            }
+            val writtenFile = File(baseDir, "Documents/notes.txt")
             assertTrue("Expected file at ${writtenFile.absolutePath}", writtenFile.exists())
             assertEquals(payloadText, writtenFile.readText())
 
@@ -189,5 +194,38 @@ class LocalSendProtocolTest {
         assertEquals("0 B", NetworkUtils.formatBytes(0))
         assertEquals("1.0 KB", NetworkUtils.formatBytes(1024))
         assertEquals("1.5 MB", NetworkUtils.formatBytes(1536 * 1024L))
+    }
+
+    @Test
+    fun `SAF tree URI extraction preserves full nested relative path including hash character`() {
+        val context = RuntimeEnvironment.getApplication()
+        val storageHelper = StorageHelper(context)
+        val safUri = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AMp3s%2F%2390s")
+        val extracted = storageHelper.getFullRelativeFolderPath(safUri)
+        assertEquals("Mp3s/#90s", extracted)
+    }
+
+    @Test
+    fun `custom root folder Mp3s hash 90s is never redirected into Documents`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val storageHelper = StorageHelper(context)
+        val (out, writtenPath) = storageHelper.openDestinationOutputStream(
+            relativePath = "Mp3s/#90s/track01.mp3",
+            mimeType = "audio/mpeg",
+            targetRootTreeUriString = null,
+            isSyncMode = true,
+            overwrite = true
+        )
+        out.use { it.write("mp3-bytes".toByteArray()) }
+
+        val baseDir = if (storageHelper.hasAllFilesAccess()) {
+            android.os.Environment.getExternalStorageDirectory()
+        } else {
+            context.getExternalFilesDir(null)
+        }
+        val exactTarget = File(baseDir, "Mp3s/#90s/track01.mp3")
+        val wrongDocumentsTarget = File(baseDir, "Documents/#90s/track01.mp3")
+        assertTrue("Expected file at exact path ${exactTarget.absolutePath} (written to $writtenPath)", exactTarget.exists())
+        assertTrue("Must NOT redirect into Documents/#90s", !wrongDocumentsTarget.exists())
     }
 }

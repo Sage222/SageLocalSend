@@ -28,6 +28,8 @@ import com.example.network.PrepareUploadResult
 import com.example.network.StorageHelper
 import com.example.network.SyncConflictCheckResult
 import com.example.service.SyncTransferService
+import com.example.shizuku.ShizukuManager
+import com.example.shizuku.ShizukuStatus
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CancellationException
@@ -62,8 +64,10 @@ class TransferCoordinator(private val context: Context) {
 
     val database: AppDatabase = AppDatabase.getInstance(context)
     val settingsRepository = SettingsRepository(context)
-    val storageHelper = StorageHelper(context)
-    val client = LocalSendClient(context, moshi)
+    val shizukuManager = ShizukuManager(context)
+    val storageHelper = StorageHelper(context, shizukuManager)
+    val client = LocalSendClient(context, moshi, shizukuManager)
+    val shizukuStatus: StateFlow<ShizukuStatus> = shizukuManager.status
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -237,6 +241,11 @@ class TransferCoordinator(private val context: Context) {
         )
         val newId = database.syncFolderDao().insert(entity)
         entity.copy(id = newId)
+    }
+
+    suspend fun addShizukuSyncFolder(absolutePath: String): SyncFolderEntity = withContext(Dispatchers.IO) {
+        val shizukuUri = Uri.parse(ShizukuManager.toShizukuUri(absolutePath))
+        addSyncFolder(shizukuUri)
     }
 
     suspend fun toggleSyncFolder(id: Long, enabled: Boolean) {

@@ -18,15 +18,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AppSettings
 import com.example.data.local.FavoritePeerEntity
+import com.example.shizuku.ShizukuStatus
 import com.example.ui.theme.MonoFontFamily
 
 @Composable
@@ -58,6 +62,10 @@ fun SettingsScreen(
     settings: AppSettings,
     localIp: String?,
     favorites: List<FavoritePeerEntity>,
+    hasAllFilesAccess: Boolean,
+    shizukuStatus: ShizukuStatus,
+    onRequestAllFilesAccess: () -> Unit,
+    onRequestShizuku: () -> Unit,
     onUpdateAlias: (String) -> Unit,
     onUpdatePort: (Int) -> Unit,
     onToggleQuickSave: (Boolean) -> Unit,
@@ -260,7 +268,7 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = settings.syncTargetRootName
-                                    ?: "Auto-match Android public folders (Documents, Pictures, Downloads…)",
+                                    ?: "Identical storage path (/storage/emulated/0/<source path>)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -273,8 +281,83 @@ fun SettingsScreen(
                                 }
                                 if (settings.syncTargetRootUri != null) {
                                     TextButton(onClick = onResetSyncTargetRoot) {
-                                        Text("Reset Auto-Match")
+                                        Text("Reset Exact Path")
                                     }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // All Files Access Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "All Files Access",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = if (hasAllFilesAccess) "Granted — exact root paths enabled"
+                                    else "Required on target device for custom folders like Mp3s/#90s",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!hasAllFilesAccess) {
+                                FilledTonalButton(
+                                    onClick = onRequestAllFilesAccess,
+                                    modifier = Modifier.testTag("settings_all_files_button")
+                                ) {
+                                    Text("Allow")
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        // Shizuku Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Shizuku (Android/data Access)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = when (shizukuStatus) {
+                                        ShizukuStatus.READY -> "Connected — Android/data browsing & sync ready"
+                                        ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku running — tap Authorize"
+                                        ShizukuStatus.CONNECTING -> "Connecting to Shizuku…"
+                                        ShizukuStatus.NOT_RUNNING -> "Shizuku not running — start Shizuku app first"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (shizukuStatus != ShizukuStatus.READY) {
+                                OutlinedButton(
+                                    onClick = onRequestShizuku,
+                                    enabled = shizukuStatus != ShizukuStatus.CONNECTING,
+                                    modifier = Modifier.testTag("settings_shizuku_button")
+                                ) {
+                                    Text(if (shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED) "Authorize" else "Connect")
                                 }
                             }
                         }

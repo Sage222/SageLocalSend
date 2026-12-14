@@ -16,6 +16,9 @@ import com.example.data.model.IncomingTransferRequest
 import com.example.data.model.PeerDevice
 import com.example.data.model.SelectedFileItem
 import com.example.data.model.ServerState
+import com.example.shizuku.ShizukuFileEntry
+import com.example.shizuku.ShizukuManager
+import com.example.shizuku.ShizukuStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +44,10 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     val isScanning: StateFlow<Boolean> = coordinator.isScanning
     val activeTransfer: StateFlow<ActiveTransferState> = coordinator.activeTransfer
     val incomingRequest: StateFlow<IncomingTransferRequest?> = coordinator.incomingRequest
+    val shizukuStatus: StateFlow<ShizukuStatus> = coordinator.shizukuStatus
+
+    private val _hasAllFilesAccess = MutableStateFlow(coordinator.storageHelper.hasAllFilesAccess())
+    val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess.asStateFlow()
 
     val syncFolders: StateFlow<List<SyncFolderEntity>> = coordinator.syncFolders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -63,13 +70,29 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
+    fun refreshStoragePermissions() {
+        _hasAllFilesAccess.value = coordinator.storageHelper.hasAllFilesAccess()
+        coordinator.shizukuManager.refreshStatus()
+    }
+
+    fun requestShizukuPermission() {
+        val triggered = coordinator.shizukuManager.requestPermissionOrConnect()
+        if (!triggered) {
+            _snackbarMessages.tryEmit("Shizuku is not running. Start Shizuku first, then try again.")
+        }
+    }
+
+    suspend fun listShizukuDirectory(absolutePath: String): Result<List<ShizukuFileEntry>> {
+        return coordinator.shizukuManager.listDirectory(absolutePath)
+    }
+
     fun refreshNetworkAndScan() {
         coordinator.refreshNetworkAndScan()
     }
 
     fun restartServer() {
         coordinator.startNetworking(settings.value.serverPort)
-        _snackbarMessages.tryEmit("LocalSend server restarted on port ${settings.value.serverPort}")
+        _snackbarMessages.tryEmit("SageLocalSend server restarted on port ${settings.value.serverPort}")
     }
 
     fun updateDeviceAlias(alias: String) {
@@ -97,7 +120,7 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             if (treeUri == null) {
                 coordinator.settingsRepository.setReceiveFolder(null, null)
-                _snackbarMessages.tryEmit("Reset save location to default Downloads / LocalSend")
+                _snackbarMessages.tryEmit("Reset save location to default Downloads / SageLocalSend")
             } else {
                 persistTreePermission(treeUri)
                 val name = coordinator.storageHelper.getFolderDisplayName(treeUri)
@@ -111,7 +134,7 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             if (treeUri == null) {
                 coordinator.settingsRepository.setSyncTargetRoot(null, null)
-                _snackbarMessages.tryEmit("Sync target reset to matching Android folders")
+                _snackbarMessages.tryEmit("Sync target reset to exact identical storage paths")
             } else {
                 persistTreePermission(treeUri)
                 val name = coordinator.storageHelper.getFolderDisplayName(treeUri)
@@ -142,6 +165,41 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
                 _selectedSendFiles.update { it + scan.files }
                 _snackbarMessages.tryEmit("Added ${scan.files.size} file(s) from ${scan.folderName}")
             }
+        }
+    }
+
+    fun addShizukuFolderForSend(absolutePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val scan = coordinator.shizukuManager.scanFolderRecursive(
+                absolutePath = absolutePath,
+                mimeGuesser = coordinator.storageHelper::guessMimeType
+            )
+            if (scan.files.isEmpty()) {
+                _snackbarMessages.tryEmit("Selected Shizuku folder '${scan.folderName}' is empty")
+            } else {
+                _selectedSendFiles.update { it + scan.files }
+                _snackbarMessages.tryEmit("Added ${scan.files.size} file(s) from ${scan.folderName}")
+            }
+        }
+    }
+
+    fun addShizukuFilesForSend(entries: List<ShizukuFileEntry>) {
+        if (entries.isEmpty()) return
+        val items = entries.filterNot { it.isDirectory }.map { entry ->
+            val relPath = ShizukuManager.relativePathFromAbsolute(entry.absolutePath).ifBlank { entry.name }
+            SelectedFileItem(
+                id = UUID.randomUUID().toString(),
+                uriString = ShizukuManager.toShizukuUri(entry.absolutePath),
+                displayName = entry.name,
+                relativePath = relPath,
+                size = entry.size,
+                mimeType = coordinator.storageHelper.guessMimeType(entry.name),
+                lastModified = entry.lastModified
+            )
+        }
+        if (items.isNotEmpty()) {
+            _selectedSendFiles.update { it + items }
+            _snackbarMessages.tryEmit("Added ${items.size} file(s) via Shizuku")
         }
     }
 
@@ -185,6 +243,13 @@ class LocalSendViewModel(application: Application) : AndroidViewModel(applicatio
             persistTreePermission(treeUri)
             val entity = coordinator.addSyncFolder(treeUri)
             _snackbarMessages.tryEmit("Added '${entity.displayName}' (${entity.cachedFileCount} files)")
+        }
+    }
+
+    fun addShizukuSyncFolder(absolutePath: String) {
+        viewModelScope.launch {
+            val entity = coordinator.addShizukuSyncFolder(absolutePath)
+            _snackbarMessages.tryEmit("Added '${entity.displayName}' via Shizuku (${entity.cachedFileCount} files)")
         }
     }
 

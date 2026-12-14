@@ -17,6 +17,6 @@ local.properties
 .env
 debug.keystore
 .android-preview/
-!LocalSendSync.apk
+!SageLocalSend.apk
 !releases/*.apk
 

@@ -3,6 +3,7 @@ package com.example.network
 import android.content.Context
 import android.net.Uri
 import com.example.data.model.DeviceInfoDto
+import com.example.data.model.ErrorResponseDto
 import com.example.data.model.FileMetadataDto
 import com.example.data.model.FileMetadataExtraDto
 import com.example.data.model.PeerDevice
@@ -13,6 +14,7 @@ import com.example.data.model.SyncCheckConflictDto
 import com.example.data.model.SyncCheckFileItemDto
 import com.example.data.model.SyncCheckRequestDto
 import com.example.data.model.SyncCheckResponseDto
+import com.example.shizuku.ShizukuManager
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -53,7 +55,8 @@ sealed class PrepareUploadResult {
 
 class LocalSendClient(
     private val context: Context,
-    private val moshi: Moshi
+    private val moshi: Moshi,
+    private val shizukuManager: ShizukuManager? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetStreamType = "application/octet-stream".toMediaType()
@@ -63,6 +66,7 @@ class LocalSendClient(
     private val prepareRespAdapter = moshi.adapter(PrepareUploadResponseDto::class.java)
     private val syncCheckReqAdapter = moshi.adapter(SyncCheckRequestDto::class.java)
     private val syncCheckRespAdapter = moshi.adapter(SyncCheckResponseDto::class.java)
+    private val errorAdapter = moshi.adapter(ErrorResponseDto::class.java)
 
     // Standard LAN client: LocalSend desktop/mobile peers commonly use self-signed TLS certs
     // verified via peer fingerprint on the local Wi-Fi network.
@@ -271,6 +275,10 @@ class LocalSendClient(
             override fun writeTo(sink: BufferedSink) {
                 val inputStream = when {
                     item.textContent != null -> ByteArrayInputStream(item.textContent.toByteArray(Charsets.UTF_8))
+                    ShizukuManager.isShizukuUri(item.uriString) -> {
+                        val absPath = ShizukuManager.extractAbsolutePath(item.uriString!!)
+                        shizukuManager?.openInputStream(absPath)
+                    }
                     item.uriString != null -> context.contentResolver.openInputStream(Uri.parse(item.uriString))
                     else -> null
                 } ?: throw IOException("Cannot open file ${item.displayName}")
@@ -300,7 +308,9 @@ class LocalSendClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(IOException("Upload failed with HTTP ${response.code}"))
+                    val rawErr = response.body?.string().orEmpty()
+                    val serverMsg = runCatching { errorAdapter.fromJson(rawErr)?.message }.getOrNull()
+                    Result.failure(IOException(serverMsg ?: "Upload failed with HTTP ${response.code}"))
                 }
             }
         } catch (e: Exception) {

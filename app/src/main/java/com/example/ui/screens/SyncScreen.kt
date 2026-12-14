@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.FolderSpecial
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +64,8 @@ import com.example.data.local.SyncFolderEntity
 import com.example.data.model.ActiveTransferState
 import com.example.data.model.PeerDevice
 import com.example.network.NetworkUtils
+import com.example.shizuku.ShizukuManager
+import com.example.shizuku.ShizukuStatus
 import com.example.ui.components.ActiveTransferBannerCard
 import com.example.ui.components.PeerDeviceCard
 import com.example.ui.theme.MonoFontFamily
@@ -78,7 +82,11 @@ fun SyncScreen(
     isScanning: Boolean,
     isRescanningFolders: Boolean,
     activeTransfer: ActiveTransferState,
+    hasAllFilesAccess: Boolean,
+    shizukuStatus: ShizukuStatus,
     onAddFolderClick: () -> Unit,
+    onAddShizukuFolderClick: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onToggleFolder: (Long, Boolean) -> Unit,
     onRemoveFolder: (Long) -> Unit,
     onRescanFolders: () -> Unit,
@@ -110,7 +118,7 @@ fun SyncScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Sync Hero Banner
+            // Clean Sync Hero Banner (notification explanation text removed as requested)
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -130,62 +138,81 @@ fun SyncScreen(
                             )
                             .padding(18.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Backup,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = stringResource(R.string.sync_title),
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.sync_subtitle),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Backup,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
                             }
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.sync_title),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.sync_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+            // Prompt to grant All Files Access on Android 11+ when neither All Files Access nor Shizuku is active
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasAllFilesAccess && shizukuStatus != ShizukuStatus.READY) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Exact Folder Path Access",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = "Allow All Files Access on receiving devices so custom paths (e.g. Mp3s/#90s) save identically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onRequestAllFilesAccess,
+                                modifier = Modifier.testTag("sync_grant_all_files_button")
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.NotificationsActive,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Foreground sync notification keeps transfers active while screen is off. Existing target files prompt before overwrite.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text("Allow")
                             }
                         }
                     }
@@ -200,27 +227,27 @@ fun SyncScreen(
                 )
             }
 
-            // Selected Folders Section Header
+            // Selected Folders Section Header + Add Folder & Shizuku Android/data buttons
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.sync_folders_header),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        if (enabledFolders.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${enabledFolders.size} active • $totalEnabledFiles files (${NetworkUtils.formatBytes(totalEnabledBytes)})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                                text = stringResource(R.string.sync_folders_header),
+                                style = MaterialTheme.typography.titleMedium
                             )
+                            if (enabledFolders.isNotEmpty()) {
+                                Text(
+                                    text = "${enabledFolders.size} active • $totalEnabledFiles files (${NetworkUtils.formatBytes(totalEnabledBytes)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (syncFolders.isNotEmpty()) {
                             IconButton(
                                 onClick = onRescanFolders,
@@ -239,14 +266,33 @@ fun SyncScreen(
                                 }
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilledTonalButton(
                             onClick = onAddFolderClick,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("sync_add_folder_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sync_add_folder_button")
                         ) {
                             Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.sync_add_folder))
+                            Text(stringResource(R.string.sync_add_folder), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onAddShizukuFolderClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sync_add_shizuku_folder_button")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Android/data", maxLines = 1)
                         }
                     }
                 }
@@ -280,7 +326,7 @@ fun SyncScreen(
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = stringResource(R.string.sync_no_folders_hint),
+                                text = "Tap Add Folder or Android/data (via Shizuku) to select directories. Each folder backs up to the exact same path on the target device.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -437,7 +483,7 @@ fun SyncScreen(
                             )
                             Text(
                                 text = settings.syncTargetRootName
-                                    ?: "Auto-match device folders (Documents, Pictures, Downloads…)",
+                                    ?: "Identical storage path (/storage/emulated/0/<source path>)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -464,6 +510,7 @@ private fun SyncFolderRowCard(
     onToggle: (Boolean) -> Unit,
     onRemove: () -> Unit
 ) {
+    val isShizuku = ShizukuManager.isShizukuUri(folder.treeUri)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -497,12 +544,31 @@ private fun SyncFolderRowCard(
                 modifier = Modifier.testTag("sync_folder_checkbox_${folder.id}")
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = folder.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = folder.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isShizuku) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "SHIZUKU",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = "${folder.cachedFileCount} files • ${NetworkUtils.formatBytes(folder.cachedTotalBytes)}  →  /${folder.displayName}/",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
