@@ -233,8 +233,8 @@ class LocalSendServer(
                                     deviceModel = dto.deviceModel,
                                     deviceType = dto.deviceType,
                                     ip = remoteIp,
-                                    port = dto.port,
-                                    protocol = dto.protocol.ifBlank { "http" },
+                                    port = dto.port?.takeIf { it in 1..65535 } ?: NetworkUtils.DEFAULT_PORT,
+                                    protocol = dto.protocol?.takeIf { it.isNotBlank() } ?: "https",
                                     lastSeenMs = System.currentTimeMillis()
                                 )
                             )
@@ -293,8 +293,8 @@ class LocalSendServer(
                             deviceModel = req.info.deviceModel,
                             deviceType = req.info.deviceType,
                             ip = remoteIp,
-                            port = req.info.port,
-                            protocol = req.info.protocol.ifBlank { "http" }
+                            port = req.info.port?.takeIf { it in 1..65535 } ?: NetworkUtils.DEFAULT_PORT,
+                            protocol = req.info.protocol?.takeIf { it.isNotBlank() } ?: "https"
                         )
                         onPeerRegistered(senderPeer)
 

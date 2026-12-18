@@ -33,6 +33,7 @@ import okio.BufferedSink
 import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.ProtocolException
 import java.net.Socket
@@ -151,8 +152,8 @@ class LocalSendClient(
                     deviceModel = dto.deviceModel,
                     deviceType = dto.deviceType,
                     ip = ip,
-                    port = dto.port,
-                    protocol = dto.protocol.ifBlank { protocol },
+                    port = dto.port?.takeIf { it in 1..65535 } ?: port,
+                    protocol = dto.protocol?.takeIf { it.isNotBlank() } ?: protocol,
                     lastSeenMs = System.currentTimeMillis()
                 )
             }
@@ -381,15 +382,24 @@ class LocalSendClient(
 
     /**
      * Only switches HTTP <-> HTTPS when the exception actually indicates a protocol mismatch
-     * (never on a socket timeout, which would otherwise send TLS bytes to a plain HTTP peer).
+     * (never on a socket timeout or connection refused, which would otherwise send TLS bytes
+     * to a slow plain HTTP peer).
      */
-    private fun shouldTryAlternateProtocol(currentProto: String, e: Exception): Boolean {
-        if (e is SocketTimeoutException) return false
-        return if (currentProto.equals("https", ignoreCase = true)) {
-            e is SSLException || e is ProtocolException || e is EOFException
-        } else {
-            e is ProtocolException || e is EOFException
+    internal fun shouldTryAlternateProtocol(currentProto: String, e: Exception): Boolean {
+        val chain = generateSequence<Throwable>(e) { it.cause }.toList()
+        if (chain.any { it is SocketTimeoutException || it is ConnectException }) {
+            return false
         }
+        if (currentProto.equals("https", ignoreCase = true)) {
+            return chain.any { it is SSLException || it is ProtocolException || it is EOFException }
+        }
+        // Plain HTTP sent to an HTTPS peer (such as official LocalSend on Windows/macOS/Linux)
+        // typically fails with OkHttp's IOException("unexpected end of stream on ...", EOFException),
+        // ProtocolException, or SocketException("Connection reset").
+        val msg = chain.mapNotNull { it.message }.joinToString(" ")
+        return chain.any { it is ProtocolException || it is EOFException } ||
+            msg.contains("unexpected end of stream", ignoreCase = true) ||
+            msg.contains("Connection reset", ignoreCase = true)
     }
 
     private fun formatConnectionError(peer: PeerDevice, e: Exception): String {

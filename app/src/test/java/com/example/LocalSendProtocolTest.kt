@@ -20,14 +20,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
 import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -330,5 +337,44 @@ class LocalSendProtocolTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `official LocalSend register response omitting protocol and port preserves null so https is not clobbered`() {
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(DeviceInfoDto::class.java)
+        val officialWindowsRegisterJson = """
+            {
+              "alias": "Windows-PC",
+              "version": "2.1",
+              "deviceModel": "Windows",
+              "deviceType": "desktop",
+              "fingerprint": "win-fp-123",
+              "download": false
+            }
+        """.trimIndent()
+        val dto = adapter.fromJson(officialWindowsRegisterJson)!!
+        assertEquals("Windows-PC", dto.alias)
+        assertNull("Omitted protocol must remain null so registerPeer keeps https", dto.protocol)
+        assertNull("Omitted port must remain null so registerPeer keeps queried port", dto.port)
+    }
+
+    @Test
+    fun `LocalSendClient retries https on unexpected end of stream from http but not on timeout`() {
+        val context = RuntimeEnvironment.getApplication()
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val client = LocalSendClient(context, moshi)
+
+        val okHttpUnexpectedEof = IOException("unexpected end of stream on http://10.0.0.49:53317/...", EOFException("\\n not found"))
+        val okHttpUnexpectedEofNoCause = IOException("unexpected end of stream on http://10.0.0.49:53317/...")
+        val resetEx = SocketException("Connection reset")
+        val timeoutEx = SocketTimeoutException("timeout")
+        val refusedEx = ConnectException("Failed to connect to /10.0.0.49:53317")
+
+        assertTrue(client.shouldTryAlternateProtocol("http", okHttpUnexpectedEof))
+        assertTrue(client.shouldTryAlternateProtocol("http", okHttpUnexpectedEofNoCause))
+        assertTrue(client.shouldTryAlternateProtocol("http", resetEx))
+        assertFalse(client.shouldTryAlternateProtocol("http", timeoutEx))
+        assertFalse(client.shouldTryAlternateProtocol("http", refusedEx))
     }
 }

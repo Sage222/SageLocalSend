@@ -587,6 +587,7 @@ class TransferCoordinator(private val context: Context) {
             }
             is PrepareUploadResult.Accepted -> {
                 val activePeer = peer.copy(protocol = prepResult.resolvedProtocol)
+                discoveryManager.registerDiscoveredPeer(activePeer)
                 currentPeerForCancel = activePeer
                 val sessionId = prepResult.response.sessionId
                 val fileTokens = prepResult.response.files

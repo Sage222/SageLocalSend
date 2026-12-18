@@ -217,8 +217,8 @@ class DiscoveryManager(
                     deviceModel = dto.deviceModel,
                     deviceType = dto.deviceType,
                     ip = senderIp,
-                    port = dto.port,
-                    protocol = dto.protocol.ifBlank { "http" },
+                    port = dto.port?.takeIf { it in 1..65535 } ?: NetworkUtils.DEFAULT_PORT,
+                    protocol = dto.protocol?.takeIf { it.isNotBlank() } ?: "https",
                     lastSeenMs = System.currentTimeMillis()
                 )
                 registerDiscoveredPeer(peer)

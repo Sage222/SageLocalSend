@@ -10,8 +10,8 @@ data class DeviceInfoDto(
     @Json(name = "deviceModel") val deviceModel: String? = null,
     @Json(name = "deviceType") val deviceType: String = "mobile",
     @Json(name = "fingerprint") val fingerprint: String,
-    @Json(name = "port") val port: Int = 53317,
-    @Json(name = "protocol") val protocol: String = "http",
+    @Json(name = "port") val port: Int? = null,
+    @Json(name = "protocol") val protocol: String? = null,
     @Json(name = "download") val download: Boolean = false,
     @Json(name = "announce") val announce: Boolean? = null
 )
